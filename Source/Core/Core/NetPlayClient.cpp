@@ -933,6 +933,8 @@ void NetPlayClient::OnStartGame(sf::Packet& packet)
     std::lock_guard lkg(m_crit.game);
 
     m_desync_detected = false;
+    m_last_matched_checksum_id.reset();
+    m_consecutive_checksum_matches = 0;
     INFO_LOG_FMT(NETPLAY, "Start of game {}", m_selected_game.game_id);
 
     packet >> m_current_game;
@@ -1850,8 +1852,28 @@ void NetPlayClient::OnChecksumMsg(sf::Packet& packet)
 
   if (ourChecksum[checksumId] != inChecksum)
   {
+    m_last_matched_checksum_id.reset();
+    m_consecutive_checksum_matches = 0;
     m_desync_detected = true;
     m_dialog->OnDesync(0, "");
+    return;
+  }
+
+  // The same checksum id gets sent many times per second, so only count each id once
+  if (m_last_matched_checksum_id == checksumId)
+    return;
+  m_last_matched_checksum_id = checksumId;
+  m_consecutive_checksum_matches++;
+
+  // A mismatch followed by several seconds of matching checksums was a false alarm, so clear the
+  // flag and let the stat tracker resume writing HUD files
+  static constexpr int CHECKSUM_MATCHES_TO_RECOVER = 3;
+  if (m_desync_detected && m_consecutive_checksum_matches >= CHECKSUM_MATCHES_TO_RECOVER)
+  {
+    INFO_LOG_FMT(NETPLAY, "Checksums match again, clearing desync");
+    m_desync_detected = false;
+    OSD::AddTypedMessage(OSD::MessageType::NetPlayDesync, "Desync resolved (false alarm).",
+                         OSD::Duration::NORMAL, OSD::Color::GREEN);
   }
 }
 

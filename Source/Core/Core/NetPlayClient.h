@@ -393,6 +393,9 @@ private:
   std::atomic<bool> m_desync_detected = false;
   std::atomic<bool> m_game_mode_active = false;
   bool m_missing_game_mode = false;
+  // Checksum desync recovery, only touched on the netplay thread
+  std::optional<u8> m_last_matched_checksum_id;
+  int m_consecutive_checksum_matches = 0;
   ConnectionState m_connection_state = ConnectionState::Failure;
 
   PlayerId m_pid = 0;
