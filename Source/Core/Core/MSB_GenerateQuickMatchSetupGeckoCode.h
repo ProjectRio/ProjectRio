@@ -69,6 +69,9 @@ struct MSBQuickMatchGameState
     std::optional<uint16_t> homeInningScores[18];  // 18 innings is max the game holds in memory
     std::optional<uint16_t> awayInningScores[18];
 
+    std::optional<uint16_t> homeTeamHits;
+    std::optional<uint16_t> awayTeamHits;
+
     std::optional<uint32_t> strikes;
     std::optional<uint32_t> balls;
     std::optional<uint32_t> outs;

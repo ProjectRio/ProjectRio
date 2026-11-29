@@ -824,6 +824,61 @@ bool LoadStateFromHudJson(const std::string& json_str, MSBQuickMatchGameState& o
             INFO_LOG_FMT(COMMON, "P2 Stamina Roster {}: {}", i, state.pitcherStaminaP2[i].value());
     }
 
+    // === TEAM HITS ===
+    // The scoreboard's H column is g_Scores.hits[team].total, which the game only ever increments.
+    // "Away Hits"/"Home Hits" are that total, captured pre-play with the score, so they match the
+    // situation a reset restores. Validated like the other top-level fields.
+    if (!TryGetOptionalInt(j, "Away Hits", &state.awayTeamHits))
+        return false;
+    if (!TryGetOptionalInt(j, "Home Hits", &state.homeTeamHits))
+        return false;
+
+    // HUDs from older builds lack those keys: fall back to the sum of the team's per-character
+    // "Offensive Stats" "Hits". Those are read when the HUD is written, which for a post-play ("b")
+    // HUD already counts that play's hit, so this can be one high. "Away/Home Roster i" are the
+    // true away/home teams, which is the order the boot payload wants. Hits are cosmetic (nothing
+    // in the game reads the total back), so a malformed entry is skipped rather than rejecting a
+    // HUD that loaded before this was read.
+    for (int team = 0; team < 2; team++)
+    {
+        const char* teamName = (team == 0) ? "Away" : "Home";
+        const std::string prefix = (team == 0) ? "Away Roster " : "Home Roster ";
+        std::optional<uint16_t>& teamHits = (team == 0) ? state.awayTeamHits : state.homeTeamHits;
+        if (teamHits.has_value())
+        {
+            INFO_LOG_FMT(COMMON, "{} Hits: {} (from \"{} Hits\")", teamName, teamHits.value(), teamName);
+            continue;
+        }
+        for (int i = 0; i < 9; i++)
+        {
+            const auto rosterIt = j.find(prefix + std::to_string(i));
+            if (rosterIt == j.end() || !rosterIt->second.is<picojson::object>())
+                continue;
+            const picojson::object& roster = rosterIt->second.get<picojson::object>();
+            const auto offensiveIt = roster.find("Offensive Stats");
+            if (offensiveIt == roster.end() || !offensiveIt->second.is<picojson::object>())
+                continue;
+            const picojson::object& offensiveStats = offensiveIt->second.get<picojson::object>();
+            const auto hitsIt = offensiveStats.find("Hits");
+            if (hitsIt == offensiveStats.end() || !hitsIt->second.is<double>())
+                continue;
+            const double hits = std::trunc(hitsIt->second.get<double>());
+            if (!(hits >= 0 && hits <= 255))  // a character's hits are a u8 in the stat tracker
+            {
+                WARN_LOG_FMT(COMMON, "{}{} Offensive Stats Hits out of range ({}); not counted.",
+                             prefix, i, hitsIt->second.get<double>());
+                continue;
+            }
+            teamHits = static_cast<uint16_t>(teamHits.value_or(0) + static_cast<uint16_t>(hits));
+        }
+        if (teamHits.has_value())
+            INFO_LOG_FMT(COMMON, "{} Hits: {} (no \"{} Hits\"; summed from roster Offensive Stats)",
+                         teamName, teamHits.value(), teamName);
+        else
+            INFO_LOG_FMT(COMMON, "{} Hits: not set (no \"{} Hits\" or roster Offensive Stats; 0)",
+                         teamName, teamName);
+    }
+
     // === DEBUG LOGGING OF LOADED STATE ===
     INFO_LOG_FMT(COMMON, "=== HUD State Loaded ===");
 

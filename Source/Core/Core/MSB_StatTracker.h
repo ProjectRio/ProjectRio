@@ -563,6 +563,9 @@ static const u32 aTeam1_Captain_Roster_Loc = 0x80892A87;
 static const u32 aAwayTeam_Score = 0x808928A4;
 static const u32 aHomeTeam_Score = 0x808928CA;
 
+static const u32 aAwayTeam_Hits = 0x808928F0;
+static const u32 aHomeTeam_Hits = 0x80892916;
+
 static const u32 aInningsSelected = 0x8089294A;
 static const u32 aFirstBattingTeam = 0x803c5f40;
 static const u32 aStarSkillsOn = 0x803c5f41;
@@ -939,6 +942,8 @@ public:
         u8 half_inning;
         u16 away_score;
         u16 home_score;
+        u16 away_hits = 0;
+        u16 home_hits = 0;
         u8 is_star_chance;
         u8 away_stars;
         u8 home_stars;
