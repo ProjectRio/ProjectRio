@@ -725,6 +725,10 @@ void StatTracker::logEventState(const Core::CPUThreadGuard& guard, Event& in_eve
     in_event.away_score = PowerPC::MMU::HostRead_U16(guard, aAwayTeam_Score);
     in_event.home_score = PowerPC::MMU::HostRead_U16(guard, aHomeTeam_Score);
 
+    // Team hits
+    in_event.away_hits = PowerPC::MMU::HostRead_U16(guard, aAwayTeam_Hits);
+    in_event.home_hits = PowerPC::MMU::HostRead_U16(guard, aHomeTeam_Hits);
+
     in_event.balls           = PowerPC::MMU::HostRead_U8(guard, aAB_Balls);
     in_event.strikes         = PowerPC::MMU::HostRead_U8(guard, aAB_Strikes);
     in_event.outs            = PowerPC::MMU::HostRead_U8(guard, aAB_Outs);
@@ -1393,6 +1397,8 @@ std::string StatTracker::getHUDJSON(std::string in_event_num, Event& in_curr_eve
     json_stream << "  \"Half Inning\": "             << std::to_string(in_curr_event.half_inning) << ",\n";
     json_stream << "  \"Away Score\": "              << std::dec << in_curr_event.away_score << ",\n";
     json_stream << "  \"Home Score\": "              << std::dec << in_curr_event.home_score << ",\n";
+    json_stream << "  \"Away Hits\": "               << std::dec << in_curr_event.away_hits << ",\n";
+    json_stream << "  \"Home Hits\": "               << std::dec << in_curr_event.home_hits << ",\n";
 
     json_stream << "  \"Away Inning Scores\": [";
     for (u8 i = 0; i < in_curr_event.inning && i < 18; ++i) {

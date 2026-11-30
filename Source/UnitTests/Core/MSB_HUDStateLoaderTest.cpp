@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -162,6 +163,8 @@ HudNode MakeHud()
       {"Half Inning", Num(1)},
       {"Away Score", Num(4)},
       {"Home Score", Num(2)},
+      {"Away Hits", Num(7)},
+      {"Home Hits", Num(3)},
       {"Away Inning Scores", Arr({Num(1), Num(3), Num(0)})},
       {"Home Inning Scores", Arr({Num(2), Num(0), Num(0)})},
       {"Balls", Num(2)},
@@ -323,6 +326,8 @@ const std::vector<Path> READ_NUMBERS = {
     {"Half Inning"},
     {"Away Score"},
     {"Home Score"},
+    {"Away Hits"},
+    {"Home Hits"},
     {"Balls"},
     {"Strikes"},
     {"Outs"},
@@ -656,6 +661,8 @@ TEST(MSBHUDStateLoader, ValuesThatDontFitTheirTypeAreRejected)
       {{"Away Stars"}, "1000"},
       {{"Half Inning"}, "-1"},
       {{"Away Score"}, "65536"},
+      {{"Away Hits"}, "65536"},
+      {{"Home Hits"}, "-1"},
       {{"Pitcher Stamina"}, "65536"},
       {{"Pitcher Stamina"}, "-1"},
       {{"Away Roster 0", "CharID"}, "256"},
@@ -721,6 +728,8 @@ TEST(MSBHUDStateLoader, OptionalFieldsAreStillOptional)
       {"Half Inning"},
       {"Away Score"},
       {"Home Score"},
+      {"Away Hits"},
+      {"Home Hits"},
       {"Away Inning Scores"},
       {"Home Inning Scores"},
       {"Balls"},
@@ -834,6 +843,15 @@ TEST(MSBHUDStateLoader, FieldsThatWereNeverReadStayUnchecked)
     expect_loads(hud);
   }
   {
+    // Offensive hits only feed the scoreboard's hit count, so a bad one is skipped.
+    HudNode hud = MakeHud();
+    *Field(hud, {"Away Roster 1", "Offensive Stats", "Hits"}) = Str("2");
+    *Field(hud, {"Away Roster 2", "Offensive Stats", "Hits"}) = Num(-1);
+    *Field(hud, {"Home Roster 1", "Offensive Stats", "Hits"}) = Num(70000);
+    *Field(hud, {"Home Roster 2", "Offensive Stats", "Hits"}) = Raw("null");
+    expect_loads(hud);
+  }
+  {
     // Out of range but always tolerated: the value is skipped or clamped later.
     HudNode hud = MakeHud();
     hud.Set("Pitcher Roster Loc", Num(0xFF));
@@ -915,4 +933,313 @@ TEST(MSBHUDStateLoader, EveryEditOfAValidHudIsHandled)
   EXPECT_GT(edits, 10000u);
   EXPECT_GT(accepted, 0u);
   EXPECT_LT(accepted, edits);
+}
+
+// ---- Boot To Match payload: line score and hits ------------------------------
+
+namespace
+{
+// Payload offsets (mirror MSB_GenerateQuickMatchSetupGeckoCode.cpp / Boot To Match.c).
+constexpr size_t PAYLOAD_SIZE = 336;
+constexpr size_t CFG_SCORE_AWAY = 94;
+constexpr size_t CFG_SCORE_HOME = 96;
+constexpr size_t CFG_INNING_RUNS = 260;  // u16[2][18], away then home
+constexpr size_t CFG_HITS = 332;         // u16[2], away then home
+
+// The payload bytes the generator patched into the "Boot To Match (HUD)" code: the blob after the
+// C0's PIC `bl`, found by its 'RIOB' magic.
+std::vector<uint8_t> GeneratedPayload(const MSBQuickMatchGameState& state)
+{
+  const auto codes = MSBQuickMatchCodeBuilder::MSB_GenerateQuickMatchSetupGeckoCode(state);
+  for (const auto& code : codes)
+  {
+    if (code.name != "Boot To Match (HUD)")
+      continue;
+    std::vector<uint32_t> words;
+    for (const auto& line : code.codes)
+    {
+      words.push_back(line.address);
+      words.push_back(line.data);
+    }
+    for (size_t i = 1; i < words.size(); i++)
+    {
+      if (words[i] != 0x52494F42)
+        continue;
+      EXPECT_EQ(words[i - 1], 0x48000001u | ((PAYLOAD_SIZE + 4) & 0x03FFFFFC));
+      std::vector<uint8_t> bytes;
+      for (size_t w = i; w < i + PAYLOAD_SIZE / 4 && w < words.size(); w++)
+      {
+        for (int shift = 24; shift >= 0; shift -= 8)
+          bytes.push_back(static_cast<uint8_t>(words[w] >> shift));
+      }
+      EXPECT_EQ(bytes.size(), PAYLOAD_SIZE);
+      bytes.resize(PAYLOAD_SIZE, 0);
+      return bytes;
+    }
+  }
+  ADD_FAILURE() << "no Boot To Match payload generated";
+  return std::vector<uint8_t>(PAYLOAD_SIZE, 0);
+}
+
+std::vector<uint8_t> PayloadFor(const HudNode& hud, const std::string& p1 = AWAY_USER,
+                                const std::string& p2 = HOME_USER)
+{
+  MSBQuickMatchGameState state;
+  EXPECT_TRUE(LoadStateFromHudJson(hud.Serialize(), state, p1, p2));
+  return GeneratedPayload(state);
+}
+
+uint16_t U16(const std::vector<uint8_t>& p, size_t offset)
+{
+  return static_cast<uint16_t>((p[offset] << 8) | p[offset + 1]);
+}
+
+// team 0 = away, 1 = home
+std::vector<uint16_t> LineScoreRow(const std::vector<uint8_t>& p, int team)
+{
+  std::vector<uint16_t> row;
+  for (size_t i = 0; i < 18; i++)
+    row.push_back(U16(p, CFG_INNING_RUNS + (team * 18 + i) * 2));
+  return row;
+}
+
+std::vector<uint16_t> Row(std::vector<uint16_t> leading)
+{
+  leading.resize(18, 0);
+  return leading;
+}
+
+HudNode Scores(const std::vector<int>& runs)
+{
+  std::vector<HudNode> items;
+  for (int r : runs)
+    items.push_back(Num(r));
+  return Arr(std::move(items));
+}
+}  // namespace
+
+// The fixture is the bottom of the 3rd: away 1-3-0 (4), home 2-0-0 (2).
+TEST(MSBBootToMatchPayload, InningRunsAreWrittenInOrderPerTeam)
+{
+  const auto p = PayloadFor(MakeHud());
+  EXPECT_EQ(LineScoreRow(p, 0), Row({1, 3, 0}));
+  EXPECT_EQ(LineScoreRow(p, 1), Row({2, 0, 0}));
+  EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 4);
+  EXPECT_EQ(U16(p, CFG_SCORE_HOME), 2);
+}
+
+// A bottom-of-inning boot makes the true home player the in-game first batter, but the line
+// score is indexed by half inning, so row 0 must stay the true away team whoever P1 is.
+TEST(MSBBootToMatchPayload, BottomOfInningKeepsAwayInRowZero)
+{
+  for (const bool p1IsHome : {false, true})
+  {
+    SCOPED_TRACE(p1IsHome);
+    const auto p = p1IsHome ? PayloadFor(MakeHud(), HOME_USER, AWAY_USER) : PayloadFor(MakeHud());
+    EXPECT_EQ(LineScoreRow(p, 0), Row({1, 3, 0}));
+    EXPECT_EQ(LineScoreRow(p, 1), Row({2, 0, 0}));
+    EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 4);
+    EXPECT_EQ(U16(p, CFG_SCORE_HOME), 2);
+  }
+
+  HudNode top = MakeHud();
+  top.Set("Half Inning", Num(0));
+  const auto p = PayloadFor(top);
+  EXPECT_EQ(LineScoreRow(p, 0), Row({1, 3, 0}));
+  EXPECT_EQ(LineScoreRow(p, 1), Row({2, 0, 0}));
+}
+
+TEST(MSBBootToMatchPayload, TotalIsTheSumWhenTheHudHasNone)
+{
+  HudNode hud = MakeHud();
+  hud.Remove("Away Score");
+  hud.Remove("Home Score");
+  const auto p = PayloadFor(hud);
+  EXPECT_EQ(LineScoreRow(p, 0), Row({1, 3, 0}));
+  EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 4);
+  EXPECT_EQ(U16(p, CFG_SCORE_HOME), 2);
+}
+
+TEST(MSBBootToMatchPayload, TotalOnlyHudLumpsIntoInningOne)
+{
+  HudNode hud = MakeHud();
+  hud.Remove("Away Inning Scores");
+  hud.Remove("Home Inning Scores");
+  const auto p = PayloadFor(hud);
+  EXPECT_EQ(LineScoreRow(p, 0), Row({4}));
+  EXPECT_EQ(LineScoreRow(p, 1), Row({2}));
+  EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 4);
+  EXPECT_EQ(U16(p, CFG_SCORE_HOME), 2);
+}
+
+TEST(MSBBootToMatchPayload, MismatchFallsBackToInningOne)
+{
+  HudNode hud = MakeHud();
+  hud.Set("Away Score", Num(5));  // innings say 4
+  const auto p = PayloadFor(hud);
+  EXPECT_EQ(LineScoreRow(p, 0), Row({5}));
+  EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 5);  // never a 99 marker
+  // The other team is unaffected.
+  EXPECT_EQ(LineScoreRow(p, 1), Row({2, 0, 0}));
+  EXPECT_EQ(U16(p, CFG_SCORE_HOME), 2);
+}
+
+TEST(MSBBootToMatchPayload, InningsAndTotalAreCappedAt99)
+{
+  HudNode hud = MakeHud();
+  hud.Remove("Away Score");
+  hud.Set("Away Inning Scores", Scores({1, 150, 0}));
+  auto p = PayloadFor(hud);
+  EXPECT_EQ(LineScoreRow(p, 0), Row({1, 99, 0}));
+  EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 99);
+
+  // The game's own HUD would hold the capped total; that still matches the innings.
+  hud.Set("Away Inning Scores", Scores({60, 50, 0}));
+  hud.Set("Away Score", Num(99));
+  p = PayloadFor(hud);
+  EXPECT_EQ(LineScoreRow(p, 0), Row({60, 50, 0}));
+  EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 99);
+}
+
+TEST(MSBBootToMatchPayload, EntriesPastTheCurrentInningAreIgnored)
+{
+  HudNode hud = MakeHud();
+  hud.Set("Away Inning Scores", Scores({1, 3, 0, 7, 2}));
+  const auto p = PayloadFor(hud);
+  EXPECT_EQ(LineScoreRow(p, 0), Row({1, 3, 0}));
+  EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 4);
+}
+
+TEST(MSBBootToMatchPayload, ExtraInningsAreWritten)
+{
+  HudNode hud = MakeHud();
+  hud.Set("Inning", Num(11));
+  hud.Set("Away Inning Scores", Scores({1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 3}));
+  hud.Set("Home Inning Scores", Scores({0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 1}));
+  hud.Set("Away Score", Num(6));
+  hud.Set("Home Score", Num(4));
+  const auto p = PayloadFor(hud);
+  EXPECT_EQ(LineScoreRow(p, 0), Row({1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 3}));
+  EXPECT_EQ(LineScoreRow(p, 1), Row({0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 1}));
+  EXPECT_EQ(U16(p, CFG_SCORE_AWAY), 6);
+  EXPECT_EQ(U16(p, CFG_SCORE_HOME), 4);
+
+  // All 18 innings the game holds.
+  std::vector<int> eighteen(18, 0);
+  eighteen[17] = 2;
+  hud.Set("Inning", Num(18));
+  hud.Set("Away Inning Scores", Scores(eighteen));
+  hud.Set("Away Score", Num(2));
+  EXPECT_EQ(LineScoreRow(PayloadFor(hud), 0), Row({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}));
+}
+
+// The fixture's top-level "Away Hits" 7 / "Home Hits" 3, with roster hits that sum to something else.
+HudNode HudWithRosterHits()
+{
+  HudNode hud = MakeHud();
+  for (int roster = 0; roster < 9; roster++)
+  {
+    *Field(hud, {"Away Roster " + std::to_string(roster), "Offensive Stats", "Hits"}) = Num(roster);
+    *Field(hud, {"Home Roster " + std::to_string(roster), "Offensive Stats", "Hits"}) =
+        Num(roster % 2);
+  }
+  return hud;  // roster sums: away 36, home 4
+}
+
+TEST(MSBBootToMatchPayload, TopLevelHitsWinOverTheRosterSum)
+{
+  const HudNode hud = HudWithRosterHits();
+  MSBQuickMatchGameState state;
+  ASSERT_TRUE(LoadStateFromHudJson(hud.Serialize(), state, AWAY_USER, HOME_USER));
+  EXPECT_EQ(state.awayTeamHits, 7);
+  EXPECT_EQ(state.homeTeamHits, 3);
+  const auto p = GeneratedPayload(state);
+  EXPECT_EQ(U16(p, CFG_HITS + 0), 7);
+  EXPECT_EQ(U16(p, CFG_HITS + 2), 3);
+
+  // 0 is a value, not "missing".
+  HudNode zero = HudWithRosterHits();
+  zero.Set("Away Hits", Num(0));
+  EXPECT_EQ(U16(PayloadFor(zero), CFG_HITS + 0), 0);
+}
+
+TEST(MSBBootToMatchPayload, EachMissingHitsKeyFallsBackOnItsOwn)
+{
+  HudNode hud = HudWithRosterHits();
+  hud.Remove("Home Hits");
+  auto p = PayloadFor(hud);
+  EXPECT_EQ(U16(p, CFG_HITS + 0), 7);  // top level
+  EXPECT_EQ(U16(p, CFG_HITS + 2), 4);  // roster sum
+
+  hud = HudWithRosterHits();
+  hud.Remove("Away Hits");
+  p = PayloadFor(hud);
+  EXPECT_EQ(U16(p, CFG_HITS + 0), 36);
+  EXPECT_EQ(U16(p, CFG_HITS + 2), 3);
+}
+
+// "Away/Home Hits" are the true away/home teams, whichever half inning it is and whoever P1 is.
+TEST(MSBBootToMatchPayload, TopLevelHitsKeepAwayAndHome)
+{
+  for (const int half : {1, 0})
+  {
+    HudNode hud = HudWithRosterHits();
+    hud.Set("Half Inning", Num(half));
+    for (const bool p1IsHome : {false, true})
+    {
+      SCOPED_TRACE(std::to_string(half) + (p1IsHome ? " p1 home" : " p1 away"));
+      const auto p = p1IsHome ? PayloadFor(hud, HOME_USER, AWAY_USER) : PayloadFor(hud);
+      EXPECT_EQ(U16(p, CFG_HITS + 0), 7);
+      EXPECT_EQ(U16(p, CFG_HITS + 2), 3);
+    }
+  }
+}
+
+// HUDs from builds before "Away/Home Hits" existed.
+TEST(MSBBootToMatchPayload, HitsAreTheSumOfEachTeamsOffensiveHits)
+{
+  HudNode hud = MakeHud();
+  hud.Remove("Away Hits");
+  hud.Remove("Home Hits");
+  for (int roster = 0; roster < 9; roster++)
+  {
+    *Field(hud, {"Away Roster " + std::to_string(roster), "Offensive Stats", "Hits"}) = Num(roster);
+    *Field(hud, {"Home Roster " + std::to_string(roster), "Offensive Stats", "Hits"}) =
+        Num(roster % 2);
+  }
+  MSBQuickMatchGameState state;
+  ASSERT_TRUE(LoadStateFromHudJson(hud.Serialize(), state, AWAY_USER, HOME_USER));
+  EXPECT_EQ(state.awayTeamHits, 36);
+  EXPECT_EQ(state.homeTeamHits, 4);
+
+  // Away/home order, whoever P1 is.
+  for (const bool p1IsHome : {false, true})
+  {
+    SCOPED_TRACE(p1IsHome);
+    const auto p = p1IsHome ? PayloadFor(hud, HOME_USER, AWAY_USER) : PayloadFor(hud);
+    EXPECT_EQ(U16(p, CFG_HITS + 0), 36);
+    EXPECT_EQ(U16(p, CFG_HITS + 2), 4);
+  }
+}
+
+TEST(MSBBootToMatchPayload, MissingOffensiveStatsGiveZeroHits)
+{
+  HudNode hud = MakeHud();
+  hud.Remove("Away Hits");
+  hud.Remove("Home Hits");
+  for (int roster = 0; roster < 9; roster++)
+  {
+    Field(hud, {"Away Roster " + std::to_string(roster)})->Remove("Offensive Stats");
+    *Field(hud, {"Home Roster " + std::to_string(roster), "Offensive Stats", "Hits"}) = Num(1);
+  }
+  MSBQuickMatchGameState state;
+  ASSERT_TRUE(LoadStateFromHudJson(hud.Serialize(), state, AWAY_USER, HOME_USER));
+  EXPECT_FALSE(state.awayTeamHits.has_value());
+  const auto p = GeneratedPayload(state);
+  EXPECT_EQ(U16(p, CFG_HITS + 0), 0);
+  EXPECT_EQ(U16(p, CFG_HITS + 2), 9);
+
+  // A team where only some rosters have them counts what is there.
+  Field(hud, {"Home Roster 4"})->Remove("Offensive Stats");
+  EXPECT_EQ(U16(PayloadFor(hud), CFG_HITS + 2), 8);
 }
