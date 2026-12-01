@@ -540,6 +540,7 @@ static const u32 aFramesExitingToMenu = 0x80892AAE; //counts up while the game f
 static const u32 aGameTypeSelected = 0x800E8703; //4 == title screen demo
 
 static const u32 aAB_PitchThrown            = 0x8088A81B; // 1 when windup starts, cleared when pitch over or steal attempt completed.
+static const u32 aAB_ReplayInd              = 0x8088A81A; // g_Stats.replayInd: nonzero while the game replays a play
 static const u32 aAB_ContactResult          = 0x808926B3; //BALL_RESULT_TYPE
 static const u32 aAB_ContactMade            = 0x808909a1; //Boolean, from Roeming
 static const u32 aAB_SpecialLiveBallReason  = 0x80892857; //0=None, 1=Pickoff, 2=Steal
