@@ -486,6 +486,20 @@ void StatTracker::lookForTriggerEvents(const Core::CPUThreadGuard& guard)
                 }
                 break;
             case (EVENT_STATE::FINAL_RESULT): {
+                // A replay loads the state saved at the pitch's windup, so the stats, score and
+                // end-of-game flag read as they were before the play, and replaying a game-ending
+                // play sets the end-of-game flag again. Wait for the game to put the real state
+                // back after the replay before writing the HUD or ending the game.
+                if (PowerPC::MMU::HostRead_U8(guard, aAB_ReplayInd) != 0){
+                    if (hasLeftGame(guard)){
+                        // The play is finished, so keep its event: onGameQuit drops the current one
+                        ++m_game_info.event_num;
+                        onGameQuit(guard);
+                        m_event_state = EVENT_STATE::GAME_OVER;
+                    }
+                    break;
+                }
+
                 //Log post event HUD to file
                 if (m_game_info.getCurrentEvent().write_hud_ab.second){
 
