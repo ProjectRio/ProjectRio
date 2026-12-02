@@ -22,9 +22,13 @@ struct HUDEventInfo
 
 bool ReadHUDFile(const std::string& path, std::string& outJson);
 bool GetHUDEventInfo(const std::string& json, HUDEventInfo& outInfo);
+// The controller port (0-3) of the human opponent in a local game's HUD, where player 1 is always on
+// port 0. Empty when the opponent is a CPU or the ports are missing.
+std::optional<uint8_t> GetHUDLocalOpponentPort(const std::string& json);
 
 bool LoadStateFromHud(const std::string& path, MSBQuickMatchGameState& outState,
-                      const std::string& p1Username, const std::string& p2Username);
+                      const std::string& p1Username, const std::string& p2Username,
+                      std::optional<uint8_t> p2Port = std::nullopt);
 bool LoadStateFromHudJson(const std::string& json_str, MSBQuickMatchGameState& outState,
                           const std::string& p1Username, const std::string& p2Username,
                           std::optional<uint8_t> p2Port = std::nullopt);

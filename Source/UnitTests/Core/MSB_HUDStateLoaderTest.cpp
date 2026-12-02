@@ -486,6 +486,34 @@ TEST(MSBHUDStateLoader, ValidHudEventInfo)
   EXPECT_EQ(info.gameId, "1a2b3c4d");
 }
 
+TEST(MSBHUDStateLoader, LocalOpponentPortComesFromTheHud)
+{
+  HudNode hud = MakeHud();
+  auto opponentPort = [&](int away, int home) {
+    hud.Set("Away Port", Num(away));
+    hud.Set("Home Port", Num(home));
+    return GetHUDLocalOpponentPort(hud.Serialize());
+  };
+  EXPECT_EQ(opponentPort(0, 1), std::optional<uint8_t>(1));
+  EXPECT_EQ(opponentPort(2, 0), std::optional<uint8_t>(2));  // player 1 home, opponent on port 3
+  EXPECT_EQ(opponentPort(0, 3), std::optional<uint8_t>(3));
+  EXPECT_EQ(opponentPort(0, 4), std::nullopt);  // CPU
+  EXPECT_EQ(opponentPort(5, 0), std::nullopt);  // CPU
+
+  HudNode noPorts = MakeHud();
+  noPorts.Set("Away Port", Str("x"));
+  EXPECT_EQ(GetHUDLocalOpponentPort(noPorts.Serialize()), std::nullopt);
+  EXPECT_EQ(GetHUDLocalOpponentPort("not json"), std::nullopt);
+}
+
+TEST(MSBHUDStateLoader, LocalOpponentPortReachesThePayload)
+{
+  const std::string json = MakeHud().Serialize();
+  MSBQuickMatchGameState state;
+  ASSERT_TRUE(LoadStateFromHudJson(json, state, AWAY_USER, HOME_USER, 3));
+  EXPECT_EQ(state.p2Port, std::optional<uint8_t>(3));
+}
+
 TEST(MSBHUDStateLoader, ExistingFailureCodesAreKept)
 {
   HudNode hud = MakeHud();

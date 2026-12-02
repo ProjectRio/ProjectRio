@@ -260,15 +260,35 @@ bool GetHUDEventInfo(const std::string& json, HUDEventInfo& outInfo)
     return true;
 }
 
+std::optional<uint8_t> GetHUDLocalOpponentPort(const std::string& json)
+{
+    picojson::value v;
+    const picojson::object* root = ParseHUDObject(json, v);
+    if (!root)
+        return std::nullopt;
+
+    uint8_t awayPort = 0;
+    uint8_t homePort = 0;
+    if (!TryGetInt(*root, "Away Port", &awayPort) || !TryGetInt(*root, "Home Port", &homePort))
+        return std::nullopt;
+
+    // Ports 4 and 5 are CPUs
+    const uint8_t opponentPort = (awayPort == 0) ? homePort : awayPort;
+    if (opponentPort < 1 || opponentPort > 3)
+        return std::nullopt;
+    return opponentPort;
+}
+
 bool LoadStateFromHud(const std::string& path, MSBQuickMatchGameState& outState,
-                      const std::string& p1Username, const std::string& p2Username)
+                      const std::string& p1Username, const std::string& p2Username,
+                      std::optional<uint8_t> p2Port)
 {
     std::string json_str;
     if (!ReadHUDFile(path, json_str))
         return false;
 
     INFO_LOG_FMT(COMMON, "Found HUD file: {}", path);
-    return LoadStateFromHudJson(json_str, outState, p1Username, p2Username);
+    return LoadStateFromHudJson(json_str, outState, p1Username, p2Username, p2Port);
 }
 
 bool LoadStateFromHudJson(const std::string& json_str, MSBQuickMatchGameState& outState,

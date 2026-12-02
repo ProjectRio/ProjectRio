@@ -403,13 +403,25 @@ void LocalPlayersWidget::ValidateAndApplyFastReset()
 
   Core::SetTagSet(m_tagset_combobox_map[m_local_tagset->currentIndex()], false);
 
+  const std::string hudPath = File::GetUserPath(D_HUDFILES_IDX) + "hud.json";
+
+  // The opponent can be on any of ports 2-4, so take the local player and boot port from the
+  // HUD's recorded port. Fall back to Player 2 when the HUD has no human opponent port.
+  std::optional<uint8_t> opponentPort;
+  std::string hudJson;
+  if (ReadHUDFile(hudPath, hudJson))
+    opponentPort = GetHUDLocalOpponentPort(hudJson);
+  const uint8_t opponentPlayerNum = opponentPort ? static_cast<uint8_t>(*opponentPort + 1) : 2;
+  const std::optional<uint8_t> p2Port =
+      opponentPort ? std::optional<uint8_t>(opponentPlayerNum) : std::nullopt;
+
   std::string p1Username = LocalPlayers::m_local_player_1.GetUsername();
-  std::string p2Username = LocalPlayers::m_local_player_2.GetUsername();
+  std::string p2Username = opponentPlayerNum == 4 ? LocalPlayers::m_local_player_4.GetUsername() :
+                           opponentPlayerNum == 3 ? LocalPlayers::m_local_player_3.GetUsername() :
+                                                    LocalPlayers::m_local_player_2.GetUsername();
 
   if (p1Username == "No Player Selected") p1Username = "";
   if (p2Username == "No Player Selected") p2Username = "";
-
-  const std::string hudPath = File::GetUserPath(D_HUDFILES_IDX) + "hud.json";
 
   HUDValidationDetails details;
   int resultCode = allowLoadFromHUD(hudPath, p1Username, p2Username, false, &details);
@@ -455,10 +467,11 @@ void LocalPlayersWidget::ValidateAndApplyFastReset()
     case 4:
       m_fast_reset_status->setText(
           tr("Error: Player mismatch. HUD expects Away='%1', Home='%2'. "
-             "Player 1 is '%3', Player 2 is '%4'.")
+             "Player 1 is '%3', Player %4 is '%5'.")
               .arg(QString::fromStdString(details.hudAwayPlayer))
               .arg(QString::fromStdString(details.hudHomePlayer))
               .arg(QString::fromStdString(p1Username.empty() ? "None" : p1Username))
+              .arg(opponentPlayerNum)
               .arg(QString::fromStdString(p2Username.empty() ? "None" : p2Username)));
       break;
     default:
@@ -468,7 +481,7 @@ void LocalPlayersWidget::ValidateAndApplyFastReset()
     return;
   }
 
-  if (!LoadStateFromHud(hudPath, Gecko::HUDState, p1Username, p2Username))
+  if (!LoadStateFromHud(hudPath, Gecko::HUDState, p1Username, p2Username, p2Port))
   {
     Gecko::setFastResetFromHUD(false);
     m_fast_reset_status->setText(tr("Error: Failed to parse game state from HUD file."));
