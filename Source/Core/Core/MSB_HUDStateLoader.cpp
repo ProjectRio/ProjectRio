@@ -368,7 +368,7 @@ bool LoadStateFromHudJson(const std::string& json_str, MSBQuickMatchGameState& o
     // Record who is playing for the boot code: a CPU opponent means a 1-player
     // boot. Netplay passes the second human's controller port from the pad map;
     // when unset (local Player 2) it defaults to port 2 inside the generator.
-    state.isCpuMatch = localOpponentIsCpu ? 1 : 0;
+    state.isCpuMatch = (localOpponentIsCpu && !p2Port) ? 1 : 0;
     state.p2Port = p2Port;
 
     // === PRE-GAME SETTINGS ===

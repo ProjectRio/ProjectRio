@@ -509,7 +509,8 @@ ConnectionError NetPlayServer::OnConnect(ENetPeer* incoming_connection, sf::Pack
   for (const auto& existing_player : m_players)
   {
     SendResponseToPlayer(new_player, MessageID::PlayerJoin, existing_player.second.pid,
-                         existing_player.second.name, existing_player.second.revision);
+                         existing_player.second.name, existing_player.second.riokey,
+                         existing_player.second.revision);
 
     SendResponseToPlayer(new_player, MessageID::GameStatus, existing_player.second.pid,
                          static_cast<u8>(existing_player.second.game_status));
