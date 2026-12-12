@@ -5,9 +5,9 @@
 
 @interface ViewController : NSViewController
 
-@property(assign) IBOutlet NSProgressIndicator* progressCurrent;
-@property(assign) IBOutlet NSProgressIndicator* progressTotal;
-@property(assign) IBOutlet NSTextField* labelProgress;
+// Built in code in viewDidLoad. The window keeps them alive as subviews.
+@property(assign) NSProgressIndicator* progressCurrent;
+@property(assign) NSTextField* labelProgress;
 
 - (void)SetDescription:(NSString*)string;
 
