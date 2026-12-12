@@ -246,28 +246,36 @@ jobs:
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
 
-          # Pin qtbase to 6.11.0. qtbase 6.11.1 regressed macOS fullscreen handling:
-          # the render window no longer snaps back to the forced 4:3 aspect ratio on a
-          # fullscreen toggle until the window is manually nudged. Homebrew's `qt`
-          # formula is just an umbrella of symlinks; QtGui (where the regression lives)
-          # ships in the separate `qtbase` formula, so we pin qtbase, not qt. `qt`
-          # depends on `qtbase` without a version constraint, so installing 6.11.0 first
-          # satisfies the `qt@6` install below and it won't upgrade qtbase. Other Qt
-          # modules (qtsvg, etc.) stay current — a 6.11.0 qtbase against 6.11.1 modules
-          # builds and runs fine (validated locally). Drop this pin once a qtbase past
-          # 6.11.1 restores the fullscreen behaviour.
-          # homebrew-core commit for qtbase 6.11.0 (bottled): arm64_tahoe + sonoma cover
-          # the macos-26 (arm64) and macos-26-intel (x86_64, via the sonoma fallback) runners.
-          QTBASE_REF="56729e9a19c74be24ba16e2bef7dfa9ab6e07a76"
-          PIN_TAP_DIR="$(brew --repository)/Library/Taps/local/homebrew-qtpin/Formula"
-          mkdir -p "$PIN_TAP_DIR"
-          curl -fsSL "https://raw.githubusercontent.com/Homebrew/homebrew-core/${QTBASE_REF}/Formula/q/qtbase.rb" \
-            -o "$PIN_TAP_DIR/qtbase.rb"
-          brew uninstall --ignore-dependencies qtbase 2>/dev/null || true
-          brew install local/qtpin/qtbase
-          brew pin qtbase
-
-          DEPS=(ccache ffmpeg libpng pkgconfig libao sound-touch hidapi icu4c qt@6)
+          # Qt comes from two places, one per chip.
+          #
+          # arm64 uses Qt's official 6.12.1 build, installed by the next step. 6.12.1 is the first
+          # Qt that draws item-view checkboxes (the Gecko, AR and Patches lists) on macOS 27
+          # (QTBUG-150017). Qt's official build is the exact Qt that was tested on macOS 27, and it
+          # doesn't depend on which formulae the image's Homebrew snapshot has (with auto-update
+          # off, that snapshot still installs Qt 6.11.2). Any Homebrew Qt on the image is removed
+          # so it can't end up in the bundle.
+          #
+          # x86_64 stays on Homebrew's qtbase 6.11.0. Homebrew no longer bottles Qt for Intel Macs,
+          # and Intel Macs can't run macOS 27, so they don't need 6.12.1. qtbase 6.11.1 broke the
+          # 4:3 snap after a fullscreen toggle; the client now opts out of the Qt layer behind that
+          # (QT_MAC_NO_CONTAINER_LAYER in DolphinQt/Main.cpp), but the pin keeps this build on the
+          # Qt it has shipped with. `qt` depends on `qtbase` without a version constraint, so
+          # installing 6.11.0 first satisfies the `qt@6` install below and it won't upgrade qtbase.
+          # homebrew-core commit for qtbase 6.11.0 (bottled for sonoma, which covers macos-26-intel).
+          DEPS=(ccache ffmpeg libpng pkgconfig libao sound-touch hidapi icu4c)
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            QTBASE_REF="56729e9a19c74be24ba16e2bef7dfa9ab6e07a76"
+            PIN_TAP_DIR="$(brew --repository)/Library/Taps/local/homebrew-qtpin/Formula"
+            mkdir -p "$PIN_TAP_DIR"
+            curl -fsSL "https://raw.githubusercontent.com/Homebrew/homebrew-core/${QTBASE_REF}/Formula/q/qtbase.rb" \
+              -o "$PIN_TAP_DIR/qtbase.rb"
+            brew uninstall --ignore-dependencies qtbase 2>/dev/null || true
+            brew install local/qtpin/qtbase
+            brew pin qtbase
+            DEPS+=(qt@6)
+          else
+            brew uninstall --ignore-dependencies qt qtsvg qtbase 2>/dev/null || true
+          fi
 
           # The runner image ships openssl@3 linked, and Qt's dependencies now pull in openssl@4.
           # Both can be installed, but only one can own the `openssl` command, and brew fails the
@@ -282,6 +290,15 @@ jobs:
             brew install "${DEPS[@]}"
           fi
           brew unlink fmt || true
+      - name: "Install Qt 6.12.1 (arm64)"
+        if: matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          # Qt's official macOS build. build-mac.sh builds against the folder in QT_PATH instead of
+          # Homebrew's Qt.
+          python -m pip install --disable-pip-version-check "aqtinstall==3.3.0"
+          python -m aqt install-qt mac desktop 6.12.1 clang_64 --outputdir "$RUNNER_TEMP/Qt"
+          echo "QT_PATH=$RUNNER_TEMP/Qt/6.12.1/macos" >> "$GITHUB_ENV"
       - name: "Build ${{ matrix.arch }}"
         shell: bash
         working-directory: ${{ github.workspace }}

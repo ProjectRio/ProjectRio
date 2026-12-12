@@ -7,8 +7,14 @@ BINARY_PATH="./build/Binaries/ProjectRio.app/Contents/Resources/"
 BREW_PREFIX=$(brew --prefix)
 export LIBRARY_PATH=$LIBRARY_PATH:${BREW_PREFIX}/lib:/usr/local/lib:/usr/lib/
 
-QT_BREW_PATH=$(brew --prefix qt@6)
-CMAKE_FLAGS="-DQt6_DIR=${QT_BREW_PATH}/lib/cmake/Qt6 -DENABLE_NOGUI=false"
+# Build against Homebrew's Qt unless QT_PATH names another Qt install, such as Qt's official
+# macOS build (the folder that holds lib/cmake/Qt6). CI uses QT_PATH for the arm64 build.
+if [ -n "${QT_PATH}" ]; then
+    CMAKE_FLAGS="-DCMAKE_PREFIX_PATH=${QT_PATH} -DQt6_DIR=${QT_PATH}/lib/cmake/Qt6 -DENABLE_NOGUI=false"
+else
+    QT_BREW_PATH=$(brew --prefix qt@6)
+    CMAKE_FLAGS="-DQt6_DIR=${QT_BREW_PATH}/lib/cmake/Qt6 -DENABLE_NOGUI=false"
+fi
 
 # Disable CMake's POST_BUILD codesign step. Any signature it produced would be
 # invalidated by the framework layout pass below, so we ad-hoc sign once at the
