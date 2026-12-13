@@ -2092,6 +2092,11 @@ void StatTracker::logRunnerEvents(const Core::CPUThreadGuard& guard, Runner* in_
         in_runner->result_base = std::min<u8>(PowerPC::MMU::HostRead_U8(guard, aRunner_CurrentBase + (in_runner->initial_base * cRunner_Offset)) + 2, 4);
     else {
         in_runner->result_base = PowerPC::MMU::HostRead_U8(guard, aRunner_CurrentBase + (in_runner->initial_base * cRunner_Offset));
+        //A runner standing on home plate reads as base 0 until the game counts the run, which makes it 4.
+        //If the run never counts (a foul, a caught fly, the third out) the runner goes back to their base
+        if (in_runner->result_base == 0 && in_runner->initial_base != 0){
+            in_runner->result_base = in_runner->initial_base;
+        }
     }
 
     if (PowerPC::MMU::HostRead_U8(guard, aRunner_Stealing + (in_runner->initial_base * cRunner_Offset)) > in_runner->steal){
