@@ -14,8 +14,7 @@ Any step can add "middle": true, so the CPU pitcher throws straight down the mid
 batting-practice pitch: no curve, no charge, no pickoff), which makes swing timing repeatable.
 
 When the human's team is in the field the step pitches instead: A on controller 1, aimed with
-"pitch_stick" if given. Use top-half HUDs: a bottom-half CPU boot gets the pitchers' control
-backwards (see hud.make_hud).
+"pitch_stick" if given.
 
 Because the emulator is deterministic (single core, fixed clock), the same HUD and plan replay the
 same game. find_step() uses save states to try candidates for one pitch in a throwaway emulator;
