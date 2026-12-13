@@ -983,6 +983,13 @@ void StatTracker::logFinalResults(const Core::CPUThreadGuard& guard, Event& in_e
             //writes the result after aAB_PitchThrown clears, or if the play is cut off
             contact->primary_contact_result = static_cast<u8>(PRIMARY_CONTACT_RESULT::FOUL);
             contact->secondary_contact_result = static_cast<u8>(SECONDARY_CONTACT_RESULT::FOUL);
+
+            //After a foul the game puts every runner back where they started, but logRunnerEvents logged where they ran to
+            for (std::optional<Runner>* runner : {&in_event.runner_batter, &in_event.runner_1, &in_event.runner_2, &in_event.runner_3}){
+                if (runner->has_value() && (*runner)->out_type == static_cast<u8>(OUT_TYPE::NONE)){
+                    (*runner)->result_base = (*runner)->initial_base;
+                }
+            }
         }
     }
 
