@@ -950,6 +950,19 @@ void StatTracker::logFinalResults(const Core::CPUThreadGuard& guard, Event& in_e
         in_event.runner_batter->out_type = static_cast<u8>(OUT_TYPE::STRIKEOUT);
     }
 
+    //On a walk or HBP the game moves the batter to first and pushes forced runners up a base after the play is over
+    if (in_event.result_of_atbat == static_cast<u8>(AT_BAT_RESULT::WALK) ||
+        in_event.result_of_atbat == static_cast<u8>(AT_BAT_RESULT::HIT_BY_PITCH)){
+        in_event.runner_batter->result_base = 1;
+        std::optional<Runner>* runners[] = {&in_event.runner_1, &in_event.runner_2, &in_event.runner_3};
+        for (std::optional<Runner>* runner : runners){
+            //The chain of forced runners ends at the first empty base
+            if (!runner->has_value() || (*runner)->out_type != static_cast<u8>(OUT_TYPE::NONE)) { break; }
+            //A runner who stole on the pitch may already be past the base they're forced to
+            (*runner)->result_base = std::max<u8>((*runner)->result_base, (*runner)->initial_base + 1);
+        }
+    }
+
     if (in_event.pitch.has_value() && in_event.pitch->contact.has_value()){
         Contact* contact = &in_event.pitch->contact.value();
         //Fill in secondary result for contact
