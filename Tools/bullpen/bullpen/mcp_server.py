@@ -240,7 +240,7 @@ def bullpen_make_hud(out_dir: str, innings_selected: int = 3, inning: int = 3, h
                  lead: int | None = None, human: str = "away",
                  roster_away: list[str] | None = None, roster_home: list[str] | None = None,
                  stadium: str | None = None) -> dict:
-    """Write a HUD (hud.json and decoded.hud.json) for an exact game situation, with MSB-simulator.
+    """Write a HUD (hud.json and decoded.hud.json) for an exact game situation, with pyrio.synthetic.
 
     runners: "none", "loaded" or bases like "1,3". Give the score as away_score and home_score, or
     as lead (home minus away: 0 tied, -1 away up by one). human: "away" or "home", the side the

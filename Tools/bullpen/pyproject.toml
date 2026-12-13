@@ -3,7 +3,7 @@ name = "bullpen"
 version = "0.1.0"
 description = "Drive the Project Rio client headless, for tests and agents"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["projectrio>=1.1"]
 
 [project.optional-dependencies]
 mcp = ["mcp>=2"]

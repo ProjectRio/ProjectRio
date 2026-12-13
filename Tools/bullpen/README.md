@@ -23,7 +23,7 @@ There are two halves:
 | `client.py` | Launches the emulator with a throwaway user folder and talks to it |
 | `msb.py` | Memory map, `read_state()`, and at-bat helpers (wait for the pitch, swing, steal) |
 | `play.py` | Plays scripted at-bats, searches for inputs that produce a play, records a game's stat file |
-| `hud.py` | Makes scenario HUDs with MSB-simulator's `hud_randomizer.py` |
+| `hud.py` | Makes scenario HUDs with [pyrio](https://github.com/ProjectRio/pyrio)'s `pyrio.synthetic` |
 | `statfile.py` | Reads and summarizes stat files |
 | `symbols.py` | Looks up mssb-dtk symbols and gives their address in the running game |
 | `mcp_server.py` | The MCP server: one emulator kept between calls, for agents |
@@ -42,6 +42,18 @@ ninja -C build-bullpen dolphin-nogui
 ```
 
 Run both from the repository root. The binary is `build-bullpen/Binaries/dolphin-emu-nogui`. Bullpen links `Data/Sys` next to it the first time it runs.
+
+## Install
+
+```bash
+python3 -m venv Tools/bullpen/.venv
+```
+
+```bash
+Tools/bullpen/.venv/bin/pip install -e "Tools/bullpen[mcp]"
+```
+
+Run both from the repository root. Bullpen's one dependency is [pyrio](https://github.com/ProjectRio/pyrio) 1.1 or later (`projectrio` on PyPI), which makes the HUD files; the `mcp` extra is only for the MCP server.
 
 ## Use it from Python
 
@@ -66,24 +78,17 @@ Settings come from environment variables, each with a default:
 |---|---|---|
 | `BULLPEN_BINARY` | The emulator binary | `build-bullpen/Binaries/dolphin-emu-nogui` |
 | `BULLPEN_ISO` | The game image | `../game/*.iso` in the Rio workspace |
-| `BULLPEN_HUD_SIMULATOR` | Your MSB-simulator checkout | `../MSB-simulator` |
 | `BULLPEN_DTK` | Your mssb-dtk checkout | `../mssb-dtk` |
 
 ## Use it from an agent (MCP)
 
-```bash
-python3 -m venv Tools/bullpen/.venv
-```
-
-```bash
-Tools/bullpen/.venv/bin/pip install "mcp>=2"
-```
+With Bullpen installed as above:
 
 ```bash
 claude mcp add bullpen -- "$PWD/Tools/bullpen/.venv/bin/python" -m bullpen.mcp_server
 ```
 
-Run them from the repository root. The last one starts the server from `Tools/bullpen`; if your client doesn't, set `PYTHONPATH` to that folder.
+Run it from the repository root.
 
 The tools:
 - `bullpen_start` and `bullpen_stop`
@@ -98,7 +103,7 @@ The server's instructions describe the workflow.
 ## Test PR #181
 
 ```bash
-PYTHONPATH=Tools/bullpen python3 -m bullpen.pr181 --binary base=build-base/Binaries/dolphin-emu-nogui --binary pr=build-bullpen/Binaries/dolphin-emu-nogui --out bullpen-pr181
+Tools/bullpen/.venv/bin/python -m bullpen.pr181 --binary base=build-base/Binaries/dolphin-emu-nogui --binary pr=build-bullpen/Binaries/dolphin-emu-nogui --out bullpen-pr181
 ```
 
 Each scenario:
