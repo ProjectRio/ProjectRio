@@ -558,8 +558,8 @@ void StatTracker::lookForTriggerEvents(const Core::CPUThreadGuard& guard)
                     m_event_state = EVENT_STATE::GAME_OVER;
                     std::cout << "Logging Final Result\n" << "Game Over\n\n";
                 }
-                else if ((m_game_info.getCurrentEvent().outs + m_game_info.getCurrentEvent().num_outs_during_play.get_value() < 3) &&
-                         m_game_info.getCurrentEvent().result_of_atbat == static_cast<u8>(AT_BAT_RESULT::NONE)) {
+                //The at-bat goes on even if a runner made the third out (caught stealing), as the same batter leads off next inning
+                else if (m_game_info.getCurrentEvent().result_of_atbat == static_cast<u8>(AT_BAT_RESULT::NONE)) {
                     ++m_game_info.event_num;
                     m_event_state = EVENT_STATE::INIT_EVENT;
                     std::cout << "Logging Final Result\n" << "Starting next pitch of AB\n\n";
@@ -1008,6 +1008,15 @@ void StatTracker::logFinalResults(const Core::CPUThreadGuard& guard, Event& in_e
 
     //num_outs_during_play
     auto num_outs = in_event.num_outs_during_play.read_value(guard);
+    //The game's count leaves out runners caught stealing or picked off, and some strikeouts
+    u8 runner_outs = 0;
+    for (std::optional<Runner>* runner : {&in_event.runner_batter, &in_event.runner_1, &in_event.runner_2, &in_event.runner_3}){
+        if (runner->has_value() && (*runner)->out_type != static_cast<u8>(OUT_TYPE::NONE)) { ++runner_outs; }
+    }
+    if (runner_outs > num_outs){
+        num_outs = runner_outs;
+        in_event.num_outs_during_play.set_value(num_outs);
+    }
     std::cout << "Num outs for play=" << std::to_string(num_outs) << "\n";
     m_fielder_tracker[!m_game_info.getCurrentEvent().half_inning].incrementBatterOutForPosition(num_outs);
 
