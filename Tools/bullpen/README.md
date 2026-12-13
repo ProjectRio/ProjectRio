@@ -49,11 +49,12 @@ Run both from the repository root. The binary is `build-bullpen/Binaries/dolphin
 from bullpen import Bullpen, msb, play, hud
 
 path = hud.make_hud("out/hud", innings_selected=3, inning=3, half="top", outs=2,
-                    runners="1,3", accept=hud.home_leads_by(3))
+                    runners="1,3", lead=3)        # or score=(2, 5); home minus away
+
 with Bullpen(hud=str(path)) as pen:
     msb.wait_for_game_start(pen)
     print(msb.read_state(pen).short())
-    print(play.play_step(pen, {"do": "swing", "delay": 23}))
+    print(play.play_step(pen, {"do": "swing", "delay": 38, "middle": True}))
     print(play.finish_game(pen))            # the stat file the tracker wrote
 ```
 
@@ -108,7 +109,9 @@ Each scenario:
 
 ## What to know
 
-- **The human is the away team.** In a CPU game where the human is home, the Fast Reset boot code sets the game's per-side AI flags by team index (`pitcherAIInd` is `[0, 1]`), but the game indexes them by which side bats. So after a resume the CPU's pitcher never throws: it waits for controller 2. `make_hud` scenarios use a human away team against a CPU home team.
+- **Boot from the top half.** A bottom-half HUD boots a CPU game with the pitchers' control backwards, in that half and the next. With the human away, the CPU pitches for the human and then the CPU's pitcher waits for input. With the human home, the CPU's pitcher waits on controller 2 and then the CPU pitches for the human. `Boot To Match` stages the batting team as the in-game away side, and `match_main` builds the CPU control flags from that, not from the true sides. Top-half boots are right whichever side the human is, so `make_hud` refuses a bottom-half CPU HUD unless `allow_bottom_cpu=True`. For a bottom-half play, boot the top half with 2 outs and take strike three.
+- **Set up the play, don't search for it.** `make_hud` takes the exact score (`score`, `lead`), rosters and stadium. A step with `"middle": true` makes the CPU throw the game's batting-practice pitch, straight down the middle with no pickoff. Then contact comes 35-44 frames after the release for any pitcher, and a take is a strike. `"pickoff"` makes the CPU throw over. When the human's team is in the field, every step pitches (A on controller 1, aimed with `"pitch_stick"`), so games run through every half and extra innings.
+- **Searches and recordings run in parallel.** `play.find_step` splits the candidates over several throwaway emulators (`BULLPEN_WORKERS`, half the cores by default), and `pr181` records each build at the same time.
 - **A HUD-loaded game's first event logs 0 outs.** The out count reaches memory only when the first pitch starts.
 - **Load states only for searching.** Loading a state confuses the stat tracker, which doesn't follow it. `play.find_step` searches in a throwaway emulator, and `play.record` replays the found inputs from a fresh boot.
 - **Game-ending plays replay.** With 2 outs, the game replays a game-ending strikeout. The replay loads the state saved at the pitch's windup, so the box score drops back for about 300 frames, and the stat tracker waits that out (`g_Stats.replayInd`, 0x8088A81A).

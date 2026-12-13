@@ -35,6 +35,8 @@ struct Options
   std::string hud_path;
   // Break before the first frame runs, so a client controls the game from frame 0
   bool start_paused = false;
+  // Turn on the client's Disable Replays option (its built-in gecko code), as players can
+  bool no_replays = false;
 };
 
 // Host thread, before boot. Returns false (with a message on stderr) if the HUD can't be loaded

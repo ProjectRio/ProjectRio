@@ -13,11 +13,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import hud, play, statfile
+from . import hud, msb, play, statfile
 from .client import BullpenError
 
 WALKS = ("Walk (BB)", "Walk (HBP)")
@@ -141,15 +142,27 @@ class Scenario:
     # Which event (by predicate) is the play under test, to show in the report
     is_play: Callable[[dict], bool] = lambda e: True
     checks: list[str] = field(default_factory=lambda: list(CHECKS))
+    # Extra test on the HUD, for what make_hud can't ask for directly
+    accept: Callable[[dict], bool] | None = None
+    # Options for the recorded games, e.g. no_replays=True
+    pen_args: dict = field(default_factory=dict)
+    # Show only the last event is_play matches (the play that ended the game)
+    last_only: bool = False
+
+
+def _hud_args(sc: "Scenario") -> dict:
+    """The scenario's HUD; unless it says otherwise, the CPU home team leads by 4, so the game
+    ends when the top of the last inning does."""
+    return {"lead": 4, **sc.hud_args}
 
 
 def _swing_candidates(steal: bool = False) -> list[dict]:
-    # The contact window depends on the pitcher and pitch (about 20-26 frames after release for a
-    # fast pitch, 39-46 for a slow one), so cover both; fouls come from its edges
+    # The CPU pitches down the middle ("middle"), so contact comes 35-44 frames after the release
+    # for any pitcher; fouls come from the window's edges
     out = []
     for stick in (None, [128, 255], [128, 0], [0, 128], [255, 128]):
-        for delay in range(8, 62):
-            step = {"do": "swing", "delay": delay}
+        for delay in range(30, 50):
+            step = {"do": "swing", "delay": delay, "middle": True}
             if stick:
                 step["stick"] = stick
             if steal:
@@ -183,8 +196,8 @@ def _plan_walk(sc, hud_path, log_dir, binary):
     from .client import Bullpen
     seed = 1
     for _ in range(25):
-        path = hud.make_hud(Path(log_dir) / "hud", accept=hud.home_leads_by(4), seeds=range(seed, 400),
-                            **sc.hud_args)
+        path = hud.make_hud(Path(log_dir) / "hud", accept=sc.accept, seeds=range(seed, 400),
+                            **_hud_args(sc))
         seed = int((Path(path).parent / "seed.txt").read_text()) + 1
         pen = Bullpen(hud=str(path), log_dir=log_dir)
         pen.binary = Path(binary)
@@ -201,8 +214,9 @@ def _plan_walk(sc, hud_path, log_dir, binary):
     raise BullpenError("no HUD gave a walk")
 
 
-_STEALS = [{"do": "steal", "when": "pre"}, {"do": "steal"}] + [
-    {"do": "steal", "when": "release", "delay": d} for d in (0, 8, 16, 24)]
+# Down the middle, so the pitch is a strike and the CPU pitcher doesn't throw over
+_STEALS = [{"do": "steal", "when": "pre", "middle": True}, {"do": "steal", "middle": True}] + [
+    {"do": "steal", "when": "release", "delay": d, "middle": True} for d in (0, 8, 16, 24)]
 
 
 def _search_huds(sc, log_dir, binary, candidates, want, tries=10, max_takes=2):
@@ -210,8 +224,8 @@ def _search_huds(sc, log_dir, binary, candidates, want, tries=10, max_takes=2):
     and fielders) until one gives the play. Returns (hud path, plan)."""
     seed = 1
     for _ in range(tries):
-        path = hud.make_hud(Path(log_dir) / "hud", accept=hud.home_leads_by(4), seeds=range(seed, 400),
-                            **sc.hud_args)
+        path = hud.make_hud(Path(log_dir) / "hud", accept=sc.accept, seeds=range(seed, 400),
+                            **_hud_args(sc))
         seed = int((Path(path).parent / "seed.txt").read_text()) + 1
         for takes in range(max_takes + 1):
             try:
@@ -233,6 +247,39 @@ def _plan_pickoff(sc, hud_path, log_dir, binary):
     return [{"do": "pickoff"}]
 
 
+def _plan_runner_reaches_home(sc, hud_path, log_dir, binary):
+    """The runner on third steals home and touches the plate, but strike three ends the inning first
+    (or the pitch is the third out some other way), so the run doesn't count."""
+    def want(o):
+        third = o["bases_seen"].get("Runner3CurrentBase", [])
+        out = o["runner_outs"].get("Runner3OutType", [])
+        return 0 in third and o["runs"] == 0 and not any(out) and o["after"] != o["before"] and \
+            "STRIKEOUT" in o["at_bat_results"]
+    return _search_huds(sc, log_dir, binary, _STEALS, want, tries=12, max_takes=2)
+
+
+def _plan_walk_off(sc, hud_path, log_dir, binary):
+    """From a tied top of the last inning: the human takes strike three, then pitches the bottom
+    half (and any extra innings) until the game ends. Try HUDs (other rosters) until the CPU home
+    team wins it in a bottom half."""
+    from .client import Bullpen
+    seed = 1
+    for _ in range(10):
+        path = hud.make_hud(Path(log_dir) / "hud", accept=sc.accept, seeds=range(seed, 400), **_hud_args(sc))
+        seed = int((Path(path).parent / "seed.txt").read_text()) + 1
+        pen = Bullpen(hud=str(path), log_dir=log_dir, **sc.pen_args)
+        pen.binary = Path(binary)
+        with pen:
+            play.play_plan(pen, [])
+            for _ in range(300):
+                if play.play_step(pen, {"do": "take", "middle": True})["game_over"]:
+                    break
+            end = msb.read_state(pen)
+            if end.half == "bottom" and end.home_score > end.away_score:
+                return str(path), []
+    raise BullpenError("no HUD gave a walk-off")
+
+
 def _plan_caught_fly(sc, hud_path, log_dir, binary):
     """A fly caught for the third out after the runner on third has touched home (the game puts
     them on base 0), so the run doesn't count. Runners going on the pitch get there first."""
@@ -241,6 +288,11 @@ def _plan_caught_fly(sc, hud_path, log_dir, binary):
         return o["caught"] and not o["foul"] and o["runs"] == 0 and 0 in third
     candidates = [c for c in _swing_candidates(steal=True) if "stick" not in c and c["delay"] % 2 == 0]
     return _search_huds(sc, log_dir, binary, candidates, want, tries=15)
+
+
+def _last_play(e: dict) -> bool:
+    """An at bat that ended in a bottom half; with last_only, the walk-off."""
+    return e.get("Result of AB") not in ("None", None) and e.get("Half Inning") == 1
 
 
 SCENARIOS = [
@@ -262,6 +314,24 @@ SCENARIOS = [
              dict(innings_selected=3, inning=3, half="top", outs=1, balls=0, strikes=0, runners="1"),
              _plan_pickoff,
              is_play=lambda e: any(_is_out(r) for k, r in _runners(e) if k != "Runner Batter")),
+    Scenario("game_ends_on_strikeout_no_replays", "the game ending on a strikeout, with replays off (fix 5)",
+             dict(innings_selected=3, inning=3, half="top", outs=2, balls=0, strikes=2, runners="none"),
+             _plan_takes, is_play=lambda e: e["Result of AB"] == "Strikeout", pen_args=dict(no_replays=True)),
+    Scenario("walk_off", "the CPU home team winning in the bottom of the last inning (fix 5)",
+             dict(innings_selected=3, inning=3, half="top", outs=2, balls=0, strikes=2, runners="none", lead=0),
+             _plan_walk_off, is_play=_last_play, last_only=True),
+    Scenario("walk_off_no_replays", "the same walk-off with replays off (fix 5)",
+             dict(innings_selected=3, inning=3, half="top", outs=2, balls=0, strikes=2, runners="none", lead=0),
+             _plan_walk_off, is_play=_last_play, last_only=True,
+             pen_args=dict(no_replays=True)),
+    Scenario("caught_stealing_mid_game_third_out",
+             "a runner caught stealing for the third out before the last inning; the same batter leads off next (fix 4)",
+             dict(innings_selected=3, inning=2, half="top", outs=2, balls=0, strikes=0, runners="1"),
+             _plan_caught_stealing,
+             is_play=lambda e: any(_is_out(r) for k, r in _runners(e) if k != "Runner Batter")),
+    Scenario("runner_reaches_home_on_third_out", "the runner on third touches home, but strike three ends the game first (fix 1)",
+             dict(innings_selected=3, inning=3, half="top", outs=2, balls=0, strikes=2, runners="3"),
+             _plan_runner_reaches_home, is_play=lambda e: e["Result of AB"] == "Strikeout"),
     Scenario("fly_caught_runner_on_third", "a fly caught for the third out with a runner on third (fix 1)",
              dict(innings_selected=3, inning=3, half="top", outs=2, balls=0, strikes=0, runners="3"),
              _plan_caught_fly, is_play=lambda e: e["Result of AB"] in ("Caught", "Caught line-drive")),
@@ -283,7 +353,7 @@ def run(binaries: dict[str, Path], out_dir: Path, only: list[str] | None = None)
         print(f"\n=== {sc.name}: {sc.about}", flush=True)
         sc_dir = out_dir / sc.name
         try:
-            hud_path = str(hud.make_hud(sc_dir / "hud", accept=hud.home_leads_by(4), **sc.hud_args))
+            hud_path = str(hud.make_hud(sc_dir / "hud", accept=sc.accept, **_hud_args(sc)))
             plan = sc.find_plan(sc, hud_path, sc_dir, search_binary)
         except BullpenError as e:
             first = str(e).splitlines()[0]
@@ -295,13 +365,29 @@ def run(binaries: dict[str, Path], out_dir: Path, only: list[str] | None = None)
             hud_path, plan = plan
         print(f"plan: {plan}", flush=True)
         entry = {"about": sc.about, "plan": plan, "builds": {}}
-        for label, binary in binaries.items():
-            user_dir = sc_dir / f"user-{label}"
-            outcomes, stat, path = play.record(hud_path, plan, log_dir=sc_dir, keep_user_dir=user_dir,
-                                               binary=binary)
+        def rec(item):
+            label, binary = item
+            try:
+                return label, play.record(hud_path, plan, log_dir=sc_dir / f"log-{label}",
+                                          keep_user_dir=sc_dir / f"user-{label}", binary=binary,
+                                          **sc.pen_args)
+            except BullpenError as e:
+                return label, e
+        # Each build in its own emulator, at the same time
+        with ThreadPoolExecutor(len(binaries)) as pool:
+            recorded = list(pool.map(rec, binaries.items()))
+        for label, result in recorded:
+            if isinstance(result, BullpenError):
+                first = str(result).splitlines()[0]
+                print(f"--- {label}: could not record the game: {first}", flush=True)
+                entry["builds"][label] = {"error": first}
+                continue
+            outcomes, stat, path = result
             (sc_dir / f"{label}.decoded.json").write_text(json.dumps(stat, indent=2))
             results = {name: CHECKS[name](stat) for name in sc.checks}
             plays = [statfile.describe_event(e) for e in stat["Events"] if sc.is_play(e)]
+            if sc.last_only:
+                plays = plays[-1:]
             entry["builds"][label] = {"stat_file": str(path), "plays": plays, "failures": results}
             print(f"--- {label}: {path.name}")
             print(statfile.summarize(stat))

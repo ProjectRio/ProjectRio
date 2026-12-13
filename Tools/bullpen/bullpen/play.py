@@ -10,6 +10,12 @@ A plan is a list of steps, one per pitch, for the batter on controller 1 (port 0
   {"do": "steal", "when": "release", "delay": 10}   or `delay` frames after the release
   {"do": "pickoff"}                       the CPU pitcher throws over while the runners break
   {"do": "pickoff", "lead": false}        ... with the runners staying on base
+Any step can add "middle": true, so the CPU pitcher throws straight down the middle (the game's
+batting-practice pitch: no curve, no charge, no pickoff), which makes swing timing repeatable.
+
+When the human's team is in the field the step pitches instead: A on controller 1, aimed with
+"pitch_stick" if given. Use top-half HUDs: a bottom-half CPU boot gets the pitchers' control
+backwards (see hud.make_hud).
 
 Because the emulator is deterministic (single core, fixed clock), the same HUD and plan replay the
 same game. find_step() uses save states to try candidates for one pitch in a throwaway emulator;
@@ -18,8 +24,11 @@ the plan it returns can then be replayed from a fresh boot for a clean stat file
 
 from __future__ import annotations
 
+import os
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -71,6 +80,18 @@ def play_step(pen: Bullpen, step: dict, port: int = 0) -> dict:
     before = msb.read_state(pen)
     do = step.get("do", "take")
     trace: list = []
+    human_pitches = pen.read(A.PitcherAIInd_Current) == 0
+    if human_pitches:
+        if do not in ("take", "swing"):
+            raise BullpenError(f"{do} needs the human batting, but the human's team is in the field")
+        # A press during the new batter's walk-up is ignored, so press until the windup starts
+        for _ in range(40):
+            pen.press(port, ["A"], frames=3, stick=step.get("pitch_stick"))
+            if pen.run(until=[cond(A.PitchThrown, 1)], frames=30, watch=_WATCH).get("matched"):
+                break
+        do = "take"
+    elif step.get("middle"):
+        pen.write(A.AIPitchDownTheMiddle, 1)
 
     if do == "steal":
         when = step.get("when", "windup")
@@ -154,12 +175,15 @@ def play_plan(pen: Bullpen, plan: list[dict], port: int = 0) -> list[dict]:
     return outcomes
 
 
-def finish_game(pen: Bullpen, max_pitches: int = 40, timeout_frames: int = 20000) -> Path:
-    """Take pitches until the game ends, then run until the tracker writes the stat file."""
+def finish_game(pen: Bullpen, max_pitches: int = 300, timeout_frames: int = 20000,
+                middle: bool = True) -> Path:
+    """Take pitches (or pitch, in the field) until the game ends, then run until the tracker writes
+    the stat file. The CPU pitches down the middle unless middle=False, so the human's at bats end
+    in three strikes. Extra innings need many pitches."""
     for _ in range(max_pitches):
         if game_over(pen):
             break
-        play_step(pen, {"do": "take"})
+        play_step(pen, {"do": "take", "middle": middle})
     else:
         raise BullpenError("the game didn't end; is the human batting in the last inning, behind?")
     ran = 0
@@ -174,40 +198,67 @@ def finish_game(pen: Bullpen, max_pitches: int = 40, timeout_frames: int = 20000
 
 def find_step(hud: str, prefix: list[dict], candidates: list[dict],
               want: Callable[[dict], bool], log_dir: Path | None = None,
-              binary: Path | None = None) -> tuple[dict, dict]:
+              binary: Path | None = None, workers: int | None = None) -> tuple[dict, dict]:
     """Try candidates for the pitch after `prefix`, from a save state, until `want(outcome)`.
 
-    Runs in a throwaway emulator, since loading states confuses the stat tracker.
-    Returns (step, outcome).
+    Runs in throwaway emulators, since loading states confuses the stat tracker: `workers` of
+    them (default: half the CPU cores), each trying every workers-th candidate. The emulator is
+    deterministic, so the answer doesn't depend on which worker finds it; the earliest candidate
+    in the list that works wins among those tried. Returns (step, outcome).
     """
-    tried = []
-    with tempfile.TemporaryDirectory(prefix="bullpen-search-") as tmp:
-        pen = Bullpen(hud=hud, log_dir=log_dir)
-        if binary:
-            pen.binary = Path(binary)
-        with pen:
-            play_plan(pen, prefix)
-            if not msb.wait_for_pitch_ready(pen)["matched"]:
-                raise BullpenError("no pitch to search from")
-            state_path = Path(tmp) / "search.sav"
-            pen.save_state(state_path)
-            for step in candidates:
-                pen.load_state(state_path)
-                pen.run(frames=1)
-                outcome = play_step(pen, step)
-                tried.append((step, outcome["after"], outcome["contact"], outcome["at_bat_results"]))
-                if want(outcome):
-                    return step, outcome
+    workers = max(1, min(workers or default_workers(), len(candidates)))
+    found: dict[int, tuple[dict, dict]] = {}
+    tried: list = []
+    stop = threading.Event()
+    lock = threading.Lock()
+
+    def work(w: int) -> None:
+        mine = list(range(w, len(candidates), workers))
+        with tempfile.TemporaryDirectory(prefix="bullpen-search-") as tmp:
+            pen = Bullpen(hud=hud, log_dir=Path(log_dir) / f"search-{w}" if log_dir else None)
+            if binary:
+                pen.binary = Path(binary)
+            with pen:
+                play_plan(pen, prefix)
+                if not msb.wait_for_pitch_ready(pen)["matched"]:
+                    raise BullpenError("no pitch to search from")
+                state_path = Path(tmp) / "search.sav"
+                pen.save_state(state_path)
+                for i in mine:
+                    if stop.is_set():
+                        return
+                    pen.load_state(state_path)
+                    pen.run(frames=1)
+                    outcome = play_step(pen, candidates[i])
+                    with lock:
+                        tried.append((candidates[i], outcome["after"], outcome["contact"],
+                                      outcome["at_bat_results"]))
+                    if want(outcome):
+                        with lock:
+                            found[i] = (candidates[i], outcome)
+                        stop.set()
+                        return
+
+    with ThreadPoolExecutor(workers) as pool:
+        for f in [pool.submit(work, w) for w in range(workers)]:
+            f.result()
+    if found:
+        return found[min(found)]
     raise BullpenError("no candidate gave the play:\n" + "\n".join(map(str, tried)))
 
 
+def default_workers() -> int:
+    return int(os.environ.get("BULLPEN_WORKERS", max(1, (os.cpu_count() or 2) // 2)))
+
+
 def record(hud: str, plan: list[dict], log_dir: Path | None = None, keep_user_dir: Path | None = None,
-           binary: Path | None = None) -> tuple[list[dict], dict, Path]:
-    """Replay a plan from a fresh boot, finish the game and return (outcomes, stat file, path)."""
+           binary: Path | None = None, **pen_args) -> tuple[list[dict], dict, Path]:
+    """Replay a plan from a fresh boot, finish the game and return (outcomes, stat file, path).
+    pen_args go to Bullpen, e.g. no_replays=True."""
     if keep_user_dir:
         import shutil
         shutil.rmtree(Path(keep_user_dir), ignore_errors=True)
-    pen = Bullpen(hud=hud, log_dir=log_dir, user_dir=keep_user_dir)
+    pen = Bullpen(hud=hud, log_dir=log_dir, user_dir=keep_user_dir, **pen_args)
     if binary:
         pen.binary = Path(binary)
     with pen:

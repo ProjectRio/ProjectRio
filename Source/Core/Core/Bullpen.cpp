@@ -877,6 +877,8 @@ bool Start(const Options& options)
     s_break_pending = options.start_paused;
     s_run = RunRequest{};
   }
+  if (options.no_replays)
+    Gecko::setDisableReplaysLocal(true);
   s_running = true;
   s_active = true;
   s_server_thread = std::thread(ServerLoop);

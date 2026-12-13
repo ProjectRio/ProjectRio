@@ -52,7 +52,10 @@ class A:
     TeamIsCPU = G_GAMELOGIC + 0x13E    # u8[2] by team
     PitcherAIInd = G_GAMELOGIC + 0x140  # u8[2], indexed by which side bats (see pitcher.c)
     PitcherActionState = G_PITCHER + 0x13E
-    PitcherAIInd_Current = G_PITCHER + 0x13F
+    PitcherAIInd_Current = G_PITCHER + 0x13F  # who pitches this pitch: 1 the CPU, 0 a controller
+    BatterAIInd_Current = G_BATTER + 0x78     # g_Batter.aiControlledInd: 1 the CPU bats
+    AIPitchDownTheMiddle = G_AILOGIC + 0x54   # the CPU pitches straight down the middle (practice mode)
+    AIFrameToBeginPitch = G_AILOGIC + 0x40    # s16: the CPU starts its windup on this pre-pitch frame
     PitcherStateFrames = G_PITCHER + 0x120  # s16
     RunnerRosterLoc = 0x8088EEF9       # + RUNNER_SIZE * base
     RunnerCurrentBase = 0x8088EF3D

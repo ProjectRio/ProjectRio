@@ -221,6 +221,9 @@ int main(int argc, char* argv[])
   parser->add_option("--bullpen-paused")
       .action("store_true")
       .help("Bullpen: pause before the first frame, until a client runs the game");
+  parser->add_option("--bullpen-no-replays")
+      .action("store_true")
+      .help("Bullpen: turn on Disable Replays, so plays aren't replayed");
 
   optparse::Values& options = CommandLineParse::ParseArguments(parser.get(), argc, argv);
   std::vector<std::string> args = parser->args();
@@ -320,6 +323,7 @@ int main(int argc, char* argv[])
     if (options.is_set("bullpen_hud"))
       pen.hud_path = static_cast<const char*>(options.get("bullpen_hud"));
     pen.start_paused = options.is_set("bullpen_paused");
+    pen.no_replays = options.is_set("bullpen_no_replays");
     if (!Bullpen::Start(pen))
       return 1;
   }

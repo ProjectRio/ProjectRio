@@ -92,6 +92,8 @@ class Bullpen:
 
     hud: str | None = None
     paused: bool = False
+    # Turn on the client's Disable Replays option
+    no_replays: bool = False
     binary: Path = field(default_factory=_default_binary)
     iso: Path = field(default_factory=_default_iso)
     user_dir: Path | None = None
@@ -129,6 +131,8 @@ class Bullpen:
             args += ["--bullpen-hud", str(self.hud)]
         if self.paused:
             args += ["--bullpen-paused"]
+        if self.no_replays:
+            args += ["--bullpen-no-replays"]
         self.stdout_path = self.log_dir / "emulator_stdout.log"
         self.stderr_path = self.log_dir / "emulator_stderr.log"
         self.proc = subprocess.Popen(args, stdout=open(self.stdout_path, "w"),

@@ -189,7 +189,7 @@ def bullpen_play_step(do: str = "take", delay: int = 20, stick: list[int] | None
 
 
 @server.tool()
-def bullpen_finish_game(max_pitches: int = 40) -> dict:
+def bullpen_finish_game(max_pitches: int = 200) -> dict:
     """Take pitches until the game ends, then wait for the stat file. Returns its summary."""
     with _lock:
         pen = _need()
@@ -236,15 +236,24 @@ def bullpen_screenshot(path: str | None = None) -> Image:
 @server.tool()
 def bullpen_make_hud(out_dir: str, innings_selected: int = 3, inning: int = 3, half: str = "top",
                  outs: int = 0, balls: int = 0, strikes: int = 0, runners: str = "none",
-                 home_leads_by: int | None = None) -> dict:
-    """Write a HUD (hud.json and decoded.hud.json) for a game situation, with MSB-simulator.
+                 away_score: int | None = None, home_score: int | None = None,
+                 lead: int | None = None, human: str = "away",
+                 roster_away: list[str] | None = None, roster_home: list[str] | None = None,
+                 stadium: str | None = None) -> dict:
+    """Write a HUD (hud.json and decoded.hud.json) for an exact game situation, with MSB-simulator.
 
-    runners: "none", "loaded" or bases like "1,3". home_leads_by: keep trying seeds until the CPU
-    home team leads by at least this much (so the top of the last inning ends the game).
+    runners: "none", "loaded" or bases like "1,3". Give the score as away_score and home_score, or
+    as lead (home minus away: 0 tied, -1 away up by one). human: "away" or "home", the side the
+    Bullpen player takes against the CPU. Rosters are 9 names in batting order, captain first.
     """
-    accept = hudmod.home_leads_by(home_leads_by) if home_leads_by is not None else None
+    if (away_score is None) != (home_score is None):
+        raise ValueError("give both away_score and home_score, or neither")
+    score = (away_score, home_score) if away_score is not None else None
+    players = ("Bullpen", "CPU") if human == "away" else ("CPU", "Bullpen")
     path = hudmod.make_hud(Path(out_dir), innings_selected=innings_selected, inning=inning, half=half,
-                           outs=outs, balls=balls, strikes=strikes, runners=runners, accept=accept)
+                           outs=outs, balls=balls, strikes=strikes, runners=runners, score=score,
+                           lead=lead, roster_away=roster_away, roster_home=roster_home,
+                           stadium=stadium, away_player=players[0], home_player=players[1])
     import json
     d = json.loads((path.parent / "decoded.hud.json").read_text())
     return {"hud": str(path), "away": d["Away Score"], "home": d["Home Score"]}
