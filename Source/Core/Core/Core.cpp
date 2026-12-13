@@ -89,6 +89,7 @@
 
 #include "DiscIO/RiivolutionPatcher.h"
 #include "Core/MSB_StatTracker.h"
+#include "Core/Bullpen.h"
 #include "Core/MSB_GenerateQuickMatchSetupGeckoCode.h"
 
 #include "InputCommon/ControlReference/ControlReference.h"
@@ -268,6 +269,7 @@ void RunRioFunctions(const Core::CPUThreadGuard& guard)
     MSBQuickMatchBattingOrderMsg(guard, Gecko::HUDState);
   AutoGolfMode(guard);
   TrainingMode(guard);
+  Bullpen::OnFrame(guard);
 }
 
 void OnFrameEnd()

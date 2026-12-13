@@ -24,6 +24,7 @@
 #include "Core/Core.h"
 #include "Core/DolphinAnalytics.h"
 #include "Core/Host.h"
+#include "Core/Bullpen.h"
 
 #include "UICommon/CommandLineParse.h"
 #ifdef USE_DISCORD_PRESENCE
@@ -211,6 +212,16 @@ int main(int argc, char* argv[])
 #endif
       });
 
+  parser->add_option("--bullpen-port")
+      .action("store")
+      .help("Bullpen: listen for control requests on 127.0.0.1 at this port");
+  parser->add_option("--bullpen-hud")
+      .action("store")
+      .help("Bullpen: boot straight into the game state in this HUD file");
+  parser->add_option("--bullpen-paused")
+      .action("store_true")
+      .help("Bullpen: pause before the first frame, until a client runs the game");
+
   optparse::Values& options = CommandLineParse::ParseArguments(parser.get(), argc, argv);
   std::vector<std::string> args = parser->args();
 
@@ -301,6 +312,18 @@ int main(int argc, char* argv[])
   sigaction(SIGINT, &sa, nullptr);
   sigaction(SIGTERM, &sa, nullptr);
 #endif
+
+  if (options.is_set("bullpen_port"))
+  {
+    Bullpen::Options pen;
+    pen.port = static_cast<u16>(std::stoi(static_cast<const char*>(options.get("bullpen_port"))));
+    if (options.is_set("bullpen_hud"))
+      pen.hud_path = static_cast<const char*>(options.get("bullpen_hud"));
+    pen.start_paused = options.is_set("bullpen_paused");
+    if (!Bullpen::Start(pen))
+      return 1;
+  }
+  Common::ScopeGuard bullpen_guard([] { Bullpen::Shutdown(); });
 
   DolphinAnalytics::Instance().ReportDolphinStart("nogui");
 
