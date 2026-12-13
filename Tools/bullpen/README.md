@@ -1,0 +1,116 @@
+# Bullpen
+
+Bullpen runs the Project Rio client headless and lets a script or an agent control it. It can:
+- boot straight into any game situation, using a HUD file and the Fast Reset boot code
+- run the game a set number of frames, or until memory conditions hold
+- read and write memory
+- press buttons on any controller
+- take screenshots and save states
+- read the stat files the client's tracker writes
+
+Runs are deterministic: the same HUD and inputs replay the same game, frame for frame.
+
+There are two halves:
+
+- **In the client** ([Source/Core/Core/Bullpen.cpp](../../Source/Core/Core/Bullpen.cpp)): a control server in `dolphin-emu-nogui`, on when started with `--bullpen-port`. It speaks newline-delimited JSON on 127.0.0.1 and only knows frames, memory and pads. It hooks the client in three places:
+  - the per-frame Rio hook (`RunRioFunctions`)
+  - the GameCube controller poll (`SI_DeviceGCController::GetPadStatus`)
+  - the NoGUI command line
+- **In Python** ([bullpen/](bullpen/)): the game knowledge.
+
+| Module | What it does |
+|---|---|
+| `client.py` | Launches the emulator with a throwaway user folder and talks to it |
+| `msb.py` | Memory map, `read_state()`, and at-bat helpers (wait for the pitch, swing, steal) |
+| `play.py` | Plays scripted at-bats, searches for inputs that produce a play, records a game's stat file |
+| `hud.py` | Makes scenario HUDs with MSB-simulator's `hud_randomizer.py` |
+| `statfile.py` | Reads and summarizes stat files |
+| `symbols.py` | Looks up mssb-dtk symbols and gives their address in the running game |
+| `mcp_server.py` | The MCP server: one emulator kept between calls, for agents |
+| `pr181.py` | Tests for ProjectRio PR #181's stat tracker fixes, on any number of builds |
+
+## Build
+
+Bullpen needs the NoGUI frontend. On macOS:
+
+```bash
+cmake -S . -B build-bullpen -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_NOGUI=ON -DENABLE_QT=OFF -DENABLE_VULKAN=OFF -DUSE_MGBA=OFF -DUSE_DISCORD_PRESENCE=OFF -DUSE_RETRO_ACHIEVEMENTS=OFF -DENABLE_ANALYTICS=OFF -DMACOS_CODE_SIGNING=OFF -DSKIP_POSTPROCESS_BUNDLE=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+```
+
+```bash
+ninja -C build-bullpen dolphin-nogui
+```
+
+Run both from the repository root. The binary is `build-bullpen/Binaries/dolphin-emu-nogui`. Bullpen links `Data/Sys` next to it the first time it runs.
+
+## Use it from Python
+
+```python
+from bullpen import Bullpen, msb, play, hud
+
+path = hud.make_hud("out/hud", innings_selected=3, inning=3, half="top", outs=2,
+                    runners="1,3", accept=hud.home_leads_by(3))
+with Bullpen(hud=str(path)) as pen:
+    msb.wait_for_game_start(pen)
+    print(msb.read_state(pen).short())
+    print(play.play_step(pen, {"do": "swing", "delay": 23}))
+    print(play.finish_game(pen))            # the stat file the tracker wrote
+```
+
+`Bullpen(video="Metal")` (or `"OGL"`) draws frames, so `pen.screenshot(path)` works. The default `"Null"` runs about 30× real time but draws nothing.
+
+Settings come from environment variables, each with a default:
+
+| Variable | What it sets | Default |
+|---|---|---|
+| `BULLPEN_BINARY` | The emulator binary | `build-bullpen/Binaries/dolphin-emu-nogui` |
+| `BULLPEN_ISO` | The game image | `../game/*.iso` in the Rio workspace |
+| `BULLPEN_HUD_SIMULATOR` | Your MSB-simulator checkout | `../MSB-simulator` |
+| `BULLPEN_DTK` | Your mssb-dtk checkout | `../mssb-dtk` |
+
+## Use it from an agent (MCP)
+
+```bash
+python3 -m venv Tools/bullpen/.venv
+```
+
+```bash
+Tools/bullpen/.venv/bin/pip install "mcp>=2"
+```
+
+```bash
+claude mcp add bullpen -- "$PWD/Tools/bullpen/.venv/bin/python" -m bullpen.mcp_server
+```
+
+Run them from the repository root. The last one starts the server from `Tools/bullpen`; if your client doesn't, set `PYTHONPATH` to that folder.
+
+The tools:
+- `bullpen_start` and `bullpen_stop`
+- `bullpen_state`, `bullpen_run`, `bullpen_read` and `bullpen_write`
+- `bullpen_press`, `bullpen_pad_script` and `bullpen_play_step`
+- `bullpen_screenshot`, `bullpen_save_state` and `bullpen_load_state`
+- `bullpen_finish_game` and `bullpen_stat_file`
+- `bullpen_make_hud`, `bullpen_symbol` and `bullpen_logs`
+
+The server's instructions describe the workflow.
+
+## Test PR #181
+
+```bash
+PYTHONPATH=Tools/bullpen python3 -m bullpen.pr181 --binary base=build-base/Binaries/dolphin-emu-nogui --binary pr=build-bullpen/Binaries/dolphin-emu-nogui --out bullpen-pr181
+```
+
+Each scenario:
+1. boots a HUD in the top of the last inning with the CPU home team ahead, so the play ends the game or leads to its end
+2. finds inputs for the play in a throwaway emulator
+3. replays those inputs from a fresh boot on each build
+4. checks the stat files
+
+## What to know
+
+- **The human is the away team.** In a CPU game where the human is home, the Fast Reset boot code sets the game's per-side AI flags by team index (`pitcherAIInd` is `[0, 1]`), but the game indexes them by which side bats. So after a resume the CPU's pitcher never throws: it waits for controller 2. `make_hud` scenarios use a human away team against a CPU home team.
+- **A HUD-loaded game's first event logs 0 outs.** The out count reaches memory only when the first pitch starts.
+- **Load states only for searching.** Loading a state confuses the stat tracker, which doesn't follow it. `play.find_step` searches in a throwaway emulator, and `play.record` replays the found inputs from a fresh boot.
+- **Game-ending plays replay.** With 2 outs, the game replays a game-ending strikeout. The replay loads the state saved at the pitch's windup, so the box score drops back for about 300 frames, and the stat tracker waits that out (`g_Stats.replayInd`, 0x8088A81A).
+- **Nothing is uploaded.** Games against the CPU are never submitted, and Bullpen's user folder has no tag set.
+- **The pause menu's Return to Main Menu can't be selected** in these games. Collect stat files by finishing the game.

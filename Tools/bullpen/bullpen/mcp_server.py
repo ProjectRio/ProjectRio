@@ -1,0 +1,277 @@
+"""Bullpen MCP server: lets an agent drive a headless Project Rio client.
+
+The server holds one emulator between calls, so an agent can boot a scenario, step it, read and
+write memory, press buttons, take screenshots and read the stat files the client writes.
+
+    .venv/bin/python -m bullpen.mcp_server        (stdio)
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.utilities.types import Image
+
+from . import hud as hudmod
+from . import msb, play, statfile, symbols
+from .client import Bullpen, BullpenError
+
+INSTRUCTIONS = """\
+Bullpen runs the Project Rio client (Mario Superstar Baseball on Dolphin) headless and lets you
+control it. One emulator at a time; it stays running between calls and is paused whenever no
+call is running it.
+
+Typical use:
+1. bullpen_make_hud to write a game situation (inning, outs, count, runners) as a HUD file, then
+   bullpen_start with it: the game boots straight into that at bat. Keep the human ("Bullpen") as the
+   away team against a CPU home team; the human is controller port 0.
+2. bullpen_play_step to play one pitch as the batter (take, swing with a frame delay, steal), or drive
+   inputs yourself with bullpen_press / bullpen_pad_script and bullpen_run.
+3. bullpen_state for the game's situation, bullpen_read / bullpen_write for any address (bullpen_symbol finds
+   mssb-dtk symbols), bullpen_screenshot to see the screen (start with video="Metal").
+4. bullpen_finish_game to take pitches until the game ends, then bullpen_stat_file to read the stat file
+   the tracker wrote. Save states (bullpen_save_state / bullpen_load_state) are good for trying inputs,
+   but loading one confuses the stat tracker: record stat files from a fresh bullpen_start.
+Runs are deterministic: the same HUD and inputs replay the same game.
+"""
+
+server = MCPServer("bullpen", instructions=INSTRUCTIONS)
+_lock = threading.Lock()
+_pen: Bullpen | None = None
+_work = Path(tempfile.mkdtemp(prefix="bullpen-mcp-"))
+
+
+def _need() -> Bullpen:
+    if _pen is None or _pen.proc is None or _pen.proc.poll() is not None:
+        raise BullpenError("no emulator is running; call bullpen_start first")
+    return _pen
+
+
+def _addr(a: Any) -> int:
+    return int(a, 0) if isinstance(a, str) else int(a)
+
+
+@server.tool()
+def bullpen_start(hud: str | None = None, video: str = "Null", binary: str | None = None,
+              paused: bool = False) -> dict:
+    """Start the emulator, optionally booting into the game state in a HUD file.
+
+    video: "Null" (fastest, no screenshots) or "Metal"/"OGL" (screenshots work).
+    binary: a dolphin-emu-nogui build to use instead of the default (e.g. to compare builds).
+    Stops any emulator this server already runs.
+    """
+    global _pen
+    with _lock:
+        if _pen is not None:
+            _pen.close()
+        pen = Bullpen(hud=hud, video=video, paused=paused, log_dir=_work)
+        if binary:
+            pen.binary = Path(binary)
+        _pen = pen.start()
+        st = _pen.status()
+        if hud:
+            msb.wait_for_game_start(_pen)
+            st["game"] = msb.read_state(_pen).to_dict()
+        return st
+
+
+@server.tool()
+def bullpen_stop() -> str:
+    """Stop the emulator."""
+    global _pen
+    with _lock:
+        if _pen is not None:
+            _pen.close()
+            _pen = None
+    return "stopped"
+
+
+@server.tool()
+def bullpen_status() -> dict:
+    """The emulator's state (paused/running, frame, user and stat folders)."""
+    with _lock:
+        return _need().status()
+
+
+@server.tool()
+def bullpen_state() -> dict:
+    """The game's situation: inning, outs, count, score, runners, control and pitcher states."""
+    with _lock:
+        s = msb.read_state(_need())
+        d = s.to_dict()
+        d["summary"] = s.short()
+        return d
+
+
+@server.tool()
+def bullpen_run(frames: int | None = None, until: list[dict] | None = None, mode: str = "any",
+            watch: list[dict] | None = None, timeout: float = 300) -> dict:
+    """Run the game, then pause it.
+
+    frames: how many frames to run (60 a second). until: conditions such as
+    [{"addr": "0x80892AAA", "size": 1, "op": "==", "value": 9}] (ops ==, !=, <, <=, >, >=, & and
+    changed); the run stops when any holds (mode "all": when all do) or after `frames`.
+    watch: [{"addr", "size"}] to get a trace of every change to those addresses.
+    """
+    with _lock:
+        return _need().run(frames=frames, until=until, mode=mode, watch=watch, timeout=timeout)
+
+
+@server.tool()
+def bullpen_read(addr: str, size: int = 1, type: str | None = None, count: int | None = None) -> dict:
+    """Read memory. addr like "0x80892AAA"; size 1/2/4 or type u8/s8/u16/s16/u32/s32/f32;
+    count to read an array."""
+    with _lock:
+        value = _need().read(_addr(addr), size=size, type=type, count=count)
+        return {"addr": addr, "value": value}
+
+
+@server.tool()
+def bullpen_write(addr: str, value: float, size: int = 1, type: str | None = None) -> dict:
+    """Write memory (size 1/2/4 or type). Changes the game, so a test that writes isn't natural play."""
+    with _lock:
+        return {"addr": addr, "value": _need().write(_addr(addr), value, size=size, type=type)}
+
+
+@server.tool()
+def bullpen_press(port: int, buttons: list[str], frames: int = 3, stick: list[int] | None = None) -> dict:
+    """Press buttons on a controller for a few frames, then release (applies when the game runs).
+
+    port 0-3 (0 = controller 1). Buttons: A B X Y Z L R START UP DOWN LEFT RIGHT.
+    stick: [x, y], 0-255, 128 centered (y 255 = up).
+    """
+    with _lock:
+        return _need().press(port, buttons, frames=frames, stick=stick)
+
+
+@server.tool()
+def bullpen_pad_script(port: int, steps: list[dict], append: bool = False) -> dict:
+    """Queue controller states: [{"frames": 5, "buttons": ["A"], "stick": [128, 255]}, ...]."""
+    with _lock:
+        return _need().pad_script(port, steps, append=append)
+
+
+@server.tool()
+def bullpen_pad(port: int, buttons: list[str] | None = None, stick: list[int] | None = None,
+            cstick: list[int] | None = None) -> dict:
+    """Hold a controller state until changed (bullpen_pad_clear releases it)."""
+    with _lock:
+        return _need().pad(port, buttons, stick, cstick)
+
+
+@server.tool()
+def bullpen_pad_clear(port: int | None = None) -> dict:
+    """Release a controller (or all of them)."""
+    with _lock:
+        return _need().pad_clear(port)
+
+
+@server.tool()
+def bullpen_play_step(do: str = "take", delay: int = 20, stick: list[int] | None = None,
+                  button: str = "A") -> dict:
+    """Play one pitch as the batter on controller 1: do "take", "swing" (A `delay` frames after the
+    pitch leaves the hand; button "B" bunts), "steal" (every runner goes on the windup) or
+    "pickoff" (the CPU pitcher throws over while the runners break, so a runner is usually out).
+    Returns the state before and after and what happened during the play."""
+    step: dict = {"do": do}
+    if do == "swing":
+        step.update(delay=delay, button=button)
+        if stick:
+            step["stick"] = stick
+    with _lock:
+        return play.play_step(_need(), step)
+
+
+@server.tool()
+def bullpen_finish_game(max_pitches: int = 40) -> dict:
+    """Take pitches until the game ends, then wait for the stat file. Returns its summary."""
+    with _lock:
+        pen = _need()
+        path = play.finish_game(pen, max_pitches=max_pitches)
+        stat = statfile.load(path)
+        return {"stat_file": str(path), "summary": statfile.summarize(stat)}
+
+
+@server.tool()
+def bullpen_stat_file(path: str | None = None, raw: bool = False) -> dict:
+    """The latest decoded stat file the tracker wrote (or the one at `path`): a per-event summary,
+    or the whole JSON with raw=True."""
+    with _lock:
+        p = Path(path) if path else statfile.latest(_need().stat_files_dir)
+        if not p:
+            return {"stat_file": None, "note": "no stat file yet; the tracker writes one when the game ends"}
+        stat = statfile.load(p)
+        return {"stat_file": str(p), "stat": stat} if raw else {"stat_file": str(p), "summary": statfile.summarize(stat)}
+
+
+@server.tool()
+def bullpen_save_state(path: str) -> dict:
+    """Save the emulator state to a file."""
+    with _lock:
+        return _need().save_state(path)
+
+
+@server.tool()
+def bullpen_load_state(path: str) -> dict:
+    """Load a saved state. The stat tracker doesn't follow loads: record stat files from a fresh start."""
+    with _lock:
+        return _need().load_state(path)
+
+
+@server.tool()
+def bullpen_screenshot(path: str | None = None) -> Image:
+    """A screenshot of the next frame (needs bullpen_start with video="Metal" or "OGL")."""
+    with _lock:
+        p = Path(path) if path else _work / f"shot_{_need().status()['frame']}.png"
+        _need().screenshot(p)
+        return Image(path=str(p))
+
+
+@server.tool()
+def bullpen_make_hud(out_dir: str, innings_selected: int = 3, inning: int = 3, half: str = "top",
+                 outs: int = 0, balls: int = 0, strikes: int = 0, runners: str = "none",
+                 home_leads_by: int | None = None) -> dict:
+    """Write a HUD (hud.json and decoded.hud.json) for a game situation, with MSB-simulator.
+
+    runners: "none", "loaded" or bases like "1,3". home_leads_by: keep trying seeds until the CPU
+    home team leads by at least this much (so the top of the last inning ends the game).
+    """
+    accept = hudmod.home_leads_by(home_leads_by) if home_leads_by is not None else None
+    path = hudmod.make_hud(Path(out_dir), innings_selected=innings_selected, inning=inning, half=half,
+                           outs=outs, balls=balls, strikes=strikes, runners=runners, accept=accept)
+    import json
+    d = json.loads((path.parent / "decoded.hud.json").read_text())
+    return {"hud": str(path), "away": d["Away Score"], "home": d["Home Score"]}
+
+
+@server.tool()
+def bullpen_symbol(query: str, limit: int = 20) -> list[dict]:
+    """Find mssb-dtk symbols by name and their address in the running game (main.dol, and the
+    game REL's .text and .bss)."""
+    return symbols.lookup(query, limit)
+
+
+@server.tool()
+def bullpen_logs(lines: int = 60) -> dict:
+    """The tail of the emulator's stdout (the stat tracker's log) and stderr."""
+    with _lock:
+        pen = _need()
+        return {"stdout": pen.stdout_tail(lines), "stderr": pen.stderr_tail(lines)}
+
+
+def main() -> None:
+    try:
+        server.run()
+    finally:
+        if _pen is not None:
+            _pen.close()
+
+
+if __name__ == "__main__":
+    main()
