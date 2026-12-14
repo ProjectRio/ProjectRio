@@ -62,6 +62,9 @@ from bullpen import Bullpen, msb, play, hud
 
 path = hud.make_hud("out/hud", innings_selected=3, inning=3, half="top", outs=2,
                     runners="1,3", lead=3)        # or score=(2, 5); home minus away
+path = hud.make_hud("out/hud2", innings_selected=3, inning=3, half="top", outs=1,
+                    runners="1=Toad(R),3=Mario", batter="Luigi", pitcher="Bowser",
+                    tag_set_id=74)                # who is where, under a ranked mode's rules
 
 with Bullpen(hud=str(path)) as pen:
     msb.wait_for_game_start(pen)
@@ -115,7 +118,7 @@ Each scenario:
 ## What to know
 
 - **Bottom-half CPU boots need the fixed Boot To Match.** Clients from before ProjectRio-Modding's bottom-half fix boot a bottom-half CPU game with the pitchers' control backwards, in that half and every one after. On those builds, boot the top half with 2 outs and take strike three.
-- **Set up the play, don't search for it.** `make_hud` takes the exact score (`score`, `lead`), rosters and stadium. A step with `"middle": true` makes the CPU throw the game's batting-practice pitch, straight down the middle with no pickoff. Then contact comes 35-44 frames after the release for any pitcher, and a take is a strike. `"pickoff"` makes the CPU throw over. When the human's team is in the field, every step pitches (A on controller 1, aimed with `"pitch_stick"`), so games run through every half and extra innings.
+- **Set up the play, don't search for it.** `make_hud` takes the exact score (`score`, `lead`), who is at the plate, on the mound and on base (`batter`, `pitcher`, `runners="1=Toad(R)"`), rosters, stadium and game mode (`tag_set_id`, which the lobby must match). Star meters and star chances are off unless asked for, since a star chance changes what the CPU does. Each HUD folder also gets the seed and the simulated game's play-by-play (`seed.txt`, `plays.txt`). A step with `"middle": true` makes the CPU throw the game's batting-practice pitch, straight down the middle with no pickoff. Then contact comes 35-44 frames after the release for any pitcher, and a take is a strike. `"pickoff"` makes the CPU throw over. When the human's team is in the field, every step pitches (A on controller 1, aimed with `"pitch_stick"`), so games run through every half and extra innings.
 - **Searches and recordings run in parallel.** `play.find_step` splits the candidates over several throwaway emulators (`BULLPEN_WORKERS`, half the cores by default), and `pr181` records each build at the same time.
 - **A HUD-loaded game's first event logs 0 outs.** The out count reaches memory only when the first pitch starts.
 - **Load states only for searching.** Loading a state confuses the stat tracker, which doesn't follow it. `play.find_step` searches in a throwaway emulator, and `play.record` replays the found inputs from a fresh boot.

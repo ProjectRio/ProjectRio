@@ -177,14 +177,13 @@ def _plan_foul(sc, hud_path, log_dir, binary):
         moved = any(max(v) > 0 and k == "Runner0CurrentBase" or len(set(v)) > 1
                     for k, v in o["bases_seen"].items())
         return o["foul"] and moved
-    # Runners stealing on the pitch are past their base when the foul is called
-    for candidates in (_swing_candidates(steal=True), _swing_candidates()):
-        try:
-            step, _ = play.find_step(hud_path, [], candidates, want, log_dir, binary)
-            return [step]
-        except BullpenError:
-            pass
-    raise BullpenError("no foul with a runner off their base")
+    # Runners stealing on the pitch are past their base when the foul is called. Some batters
+    # put every swing in play, so try other HUDs too
+    try:
+        return _search_huds(sc, log_dir, binary, _swing_candidates(steal=True) + _swing_candidates(),
+                            want, tries=6, max_takes=0)
+    except BullpenError as err:
+        raise BullpenError(f"no foul with a runner off their base: {err}") from err
 
 
 def _plan_takes(sc, hud_path, log_dir, binary):
@@ -204,13 +203,17 @@ def _plan_walk(sc, hud_path, log_dir, binary):
         with pen:
             play.play_plan(pen, [])
             results = []
+            takes = 0
             for _ in range(6):
                 o = play.play_step(pen, {"do": "take"})
+                takes += 1
                 results += o["at_bat_results"]
                 if results or o["game_over"]:
                     break
         if "WALK" in results:
-            return str(path), []
+            # The takes go in the plan: the recording finishes the game with the CPU throwing
+            # down the middle, which would strike the batter out instead
+            return str(path), [{"do": "take"}] * takes
     raise BullpenError("no HUD gave a walk")
 
 
@@ -388,6 +391,8 @@ def run(binaries: dict[str, Path], out_dir: Path, only: list[str] | None = None)
             plays = [statfile.describe_event(e) for e in stat["Events"] if sc.is_play(e)]
             if sc.last_only:
                 plays = plays[-1:]
+            # A check passes trivially on a game without the play, so that's a failure too
+            results["6 the play happened"] = [] if plays else ["no event in the stat file is the scenario's play"]
             entry["builds"][label] = {"stat_file": str(path), "plays": plays, "failures": results}
             print(f"--- {label}: {path.name}")
             print(statfile.summarize(stat))
@@ -407,8 +412,11 @@ def recheck(out_dir: Path) -> dict:
             stat = json.loads(f.read_text())
             label = f.name.removesuffix(".decoded.json")
             results = {name: CHECKS[name](stat) for name in sc.checks}
-            builds[label] = {"plays": [statfile.describe_event(e) for e in stat["Events"] if sc.is_play(e)],
-                             "failures": results}
+            plays = [statfile.describe_event(e) for e in stat["Events"] if sc.is_play(e)]
+            if sc.last_only:
+                plays = plays[-1:]
+            results["6 the play happened"] = [] if plays else ["no event in the stat file is the scenario's play"]
+            builds[label] = {"plays": plays, "failures": results}
             print(f"{sc.name} / {label}: " + ", ".join(
                 f"{name.split()[0]} {'FAIL' if r else 'pass'}" for name, r in results.items()))
         if builds:
