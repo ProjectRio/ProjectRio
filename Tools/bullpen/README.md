@@ -23,6 +23,8 @@ There are two halves:
 | `client.py` | Launches the emulator with a throwaway user folder and talks to it |
 | `msb.py` | Memory map, `read_state()`, and at-bat helpers (wait for the pitch, swing, steal) |
 | `play.py` | Plays scripted at-bats, searches for inputs that produce a play, records a game's stat file |
+| `batting.py` | Swings so contact lands on the swing frame you pick, aiming the batter in the box for a contact quality |
+| `fielding.py` | Reads the fielders, the ball and throws, and traces a play frame by frame |
 | `hud.py` | Makes scenario HUDs with [pyrio](https://github.com/ProjectRio/pyrio)'s `pyrio.synthetic` |
 | `statfile.py` | Reads and summarizes stat files |
 | `symbols.py` | Looks up mssb-dtk symbols and gives their address in the running game |
@@ -83,6 +85,49 @@ Settings come from environment variables, each with a default:
 | `BULLPEN_ISO` | The game image | `../game/*.iso` in the Rio workspace |
 | `BULLPEN_DTK` | Your mssb-dtk checkout | `../mssb-dtk` |
 
+## Swing timing
+
+`batting.swing(pen, contact_frame, kind=, direction=, aim=, middle=)` picks the frame of the swing
+the bat meets the ball on, so a test can send the ball where it wants. It follows the game
+(mssb-dtk `batter.c`):
+
+- Contact can only happen on the frame the ball crosses the batter, and only on a hittable frame of
+  the swing: 2-10 for a slap, 3-9 for a charge (`hittableFrameInd`). That swing frame is the stat
+  file's "Frame of Swing Upon Contact".
+- The swing frame picks the horizontal angle range: early frames pull the ball, late ones go the
+  other way. `direction` ("pull", "push") is the stick through the swing, read at contact.
+- Contact quality comes from where the ball crosses relative to the batter's spot in the box, not
+  from timing. `aim` is the `contactQualityAbsolute` to stand for: 100 is dead centre (a perfect),
+  lower is toward the plate, higher away. The batter walks the box with the D-pad during the pitch,
+  to within half a step (`box_move_speed`); a spot past the batter's reach is clamped.
+- `swing` watches `framesUntilBallReachesBatterZ`, the game's own count of frames until the ball
+  crosses the batter, and presses one frame early (`PRESS_LATENCY`, measured): pressing on the
+  frame it reads `n` puts contact on swing frame `n`. A charge holds A from the windup.
+
+```python
+from bullpen import batting, fielding
+
+s = batting.swing(pen, 3, direction="pull", aim=100, middle=True)   # pulled, perfect
+print(s.contact_frame, s.contact_type, s.horizontal_angle, s.vertical_angle)
+trace = fielding.trace_play(pen)                                     # the live ball, frame by frame
+```
+
+Checked on Mario (right-handed) and DK (left-handed), slap and charge, on the batting-practice
+pitch and real ones: every frame asked for was the frame the game recorded.
+
+## Fielding traces
+
+`fielding.trace_play(pen)` steps the live ball one frame at a time from contact until the play is
+over, reading the ball (place, velocity, state, the current throw) and all nine fielders (place,
+hitbox, lockout, speed, jump and dive state, catch animation, bobble) each frame. Each throw is also
+recorded on the frame it's made: thrower and receiver, where it left the hand, its speed and angle
+(with the release frame's air resistance and gravity taken back off), the game's own frame estimate,
+the throw logic (`throwSpeedType`, chemistry, flicked) and the catch height the angle search aimed
+for. Struct layouts are mssb-dtk's (`fielder_types.h`, `UnknownHomes_Game.h`).
+
+Memory reads retry at the physical address when the CPU stopped with address translation off (an
+interrupt handler, say), where `0x80...` isn't mapped.
+
 ## Use it from an agent (MCP)
 
 With Bullpen installed as above:
@@ -97,6 +142,8 @@ The tools:
 - `bullpen_start` and `bullpen_stop`
 - `bullpen_state`, `bullpen_run`, `bullpen_read` and `bullpen_write`
 - `bullpen_press`, `bullpen_pad_script` and `bullpen_play_step`
+- `bullpen_swing` and `bullpen_pitch`
+- `bullpen_trace_play`, `bullpen_fielders` and `bullpen_ball`
 - `bullpen_screenshot`, `bullpen_save_state` and `bullpen_load_state`
 - `bullpen_finish_game` and `bullpen_stat_file`
 - `bullpen_make_hud`, `bullpen_symbol` and `bullpen_logs`

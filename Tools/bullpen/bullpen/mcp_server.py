@@ -13,6 +13,7 @@ import functools
 import os
 import tempfile
 import threading
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
 
 from . import hud as hudmod
-from . import msb, play, statfile, symbols
+from . import batting, fielding, msb, play, statfile, symbols
 from .client import Bullpen, BullpenError
 
 INSTRUCTIONS = """\
@@ -34,7 +35,11 @@ Typical use:
    bullpen_start with it: the game boots straight into that at bat. Keep the human ("Bullpen") as the
    away team against a CPU home team; the human is controller port 0.
 2. bullpen_play_step to play one pitch as the batter (take, swing with a frame delay, steal), or drive
-   inputs yourself with bullpen_press / bullpen_pad_script and bullpen_run.
+   inputs yourself with bullpen_press / bullpen_pad_script and bullpen_run. bullpen_swing swings so
+   the bat meets the ball on the swing frame you pick (2-10 slap, 3-9 charge; early frames pull,
+   late ones go the other way), optionally walking the box to aim for a contact quality.
+   bullpen_trace_play then steps the live ball frame by frame, recording the ball, all nine fielders
+   and every throw; bullpen_fielders and bullpen_ball read them at any moment.
 3. bullpen_state for the game's situation, bullpen_read / bullpen_write for any address (bullpen_symbol finds
    mssb-dtk symbols), bullpen_screenshot to see the screen (start with video="Metal").
 4. bullpen_finish_game to take pitches until the game ends, then bullpen_stat_file to read the stat file
@@ -204,6 +209,57 @@ def bullpen_play_step(do: str = "take", delay: int = 20, stick: list[int] | None
             step["stick"] = stick
     with _lock:
         return play.play_step(_need(), step)
+
+
+@_tool()
+def bullpen_swing(contact_frame: int = 6, kind: str = "slap", direction: str = "none",
+                  aim: float | None = None, middle: bool = False) -> dict:
+    """Swing as the batter (controller 1) so contact lands on swing frame `contact_frame`.
+
+    Call before the pitch is released. kind "slap" (frames 2-10) or "charge" (3-9, A held from the
+    windup). direction "none", "pull" or "push": the stick through the swing. aim: a
+    contactQualityAbsolute to stand for (100 dead centre, a perfect; lower toward the plate,
+    higher away), reached by walking the box with the D-pad during the pitch. middle: the CPU
+    throws its batting-practice pitch. Returns the contact frame, contact type and quality and
+    the hit's angles as the game recorded them; on contact the ball is live: follow with
+    bullpen_trace_play."""
+    with _lock:
+        return batting.swing(_need(), contact_frame, kind=kind, direction=direction, aim=aim,
+                             middle=middle).to_dict()
+
+
+@_tool()
+def bullpen_pitch() -> dict:
+    """The pitch in flight and the batter: frames until the ball crosses the batter, the
+    predicted crossing x, pitch type and speed, the batter's box spot, contact size and swing."""
+    with _lock:
+        pen = _need()
+        return {"pitch": asdict(batting.read_pitch(pen)), "batter": asdict(batting.read_batter(pen))}
+
+
+@_tool()
+def bullpen_fielders() -> list[dict]:
+    """All nine fielders by position: place, hitbox, lockout, speed, jump, dive/catch state."""
+    with _lock:
+        return [asdict(f) for f in fielding.read_fielders(_need())]
+
+
+@_tool()
+def bullpen_ball() -> dict:
+    """The ball: place, velocity, state (hit, held, thrown, loose), and the current throw."""
+    with _lock:
+        return asdict(fielding.read_ball(_need()))
+
+
+@_tool()
+def bullpen_trace_play(every: int = 1, fielders: bool = True, max_frames: int = 1800) -> dict:
+    """Step the live ball one frame at a time from contact until the play is over, recording the
+    ball and (with fielders) all nine fielders each frame, and each throw on the frame it's made:
+    thrower, receiver, release point, speed, angle, the game's own frame estimate and the throw
+    logic it used. every=n keeps one frame in n in the result. Call right after a swing made
+    contact."""
+    with _lock:
+        return fielding.trace_play(_need(), max_frames=max_frames, fielders=fielders).to_dict(every)
 
 
 @_tool()
