@@ -125,6 +125,36 @@ recorded on the frame it's made: thrower and receiver, where it left the hand, i
 the throw logic (`throwSpeedType`, chemistry, flicked) and the catch height the angle search aimed
 for. Struct layouts are mssb-dtk's (`fielder_types.h`, `UnknownHomes_Game.h`).
 
+## Human against human, fielded well
+
+Give `make_hud` a name for both players (`away_player="Bullpen", home_player="Bullpen2"`) and both
+teams are human: controller 1 (port 0) has the away team and controller 2 (port 1) the home team.
+Bullpen then plays both sides: `batting.pitch(pen, port)` throws a plain pitch for the team in the
+field, `batting.swing(..., port=)` bats, and `fielding.trace_play(pen, driver=GoodFielder(port))`
+fields with the other controller.
+
+`GoodFielder` steers whichever fielder the game has selected, every frame, from the game's own
+predicted flight (`g_Ball.physicsSubstruct.futureCoordsAndDist`) and the game's rules
+(`fielder.c`):
+
+- **Auto-run handover.** For the first 180 frames the game runs the selected fielder at the ball
+  itself. It hands over to the stick only when the stick points within 67.5 degrees of that run,
+  or when B is held with the stick pushed.
+- **Sprint.** B starts a sprint on its third press, each within 15 frames of the last. Speed then
+  jumps to jogging speed and climbs to 1.4 times with more presses. A sprinting fielder can't stop
+  by letting go of the stick: the sprint runs on for 15 frames after the last press and slows over
+  20 more.
+- **Catches.** A standing catch needs the ball, within the next 12 frames, inside the catch radius,
+  below the catch height and coming at the fielder: within 90 degrees of head on. A fielder level
+  with the ball, or behind it, doesn't catch it. So the driver stands on the ball's path just past
+  the first point it can reach in time.
+- **A.** One button for both: the game dives if its dive search finds a catch, and jumps otherwise.
+  A fly ball is dived for only in its last 45 frames in the air.
+
+It records pyrio's plan for every position one frame after contact (`geometry.find_catch` on the
+same flight), what it pressed, and the catch, to compare. It works only while the selected fielder
+is the one that can make the play: the game switches the selection itself.
+
 Memory reads retry at the physical address when the CPU stopped with address translation off (an
 interrupt handler, say), where `0x80...` isn't mapped.
 
@@ -142,8 +172,8 @@ The tools:
 - `bullpen_start` and `bullpen_stop`
 - `bullpen_state`, `bullpen_run`, `bullpen_read` and `bullpen_write`
 - `bullpen_press`, `bullpen_pad_script` and `bullpen_play_step`
-- `bullpen_swing` and `bullpen_pitch`
-- `bullpen_trace_play`, `bullpen_fielders` and `bullpen_ball`
+- `bullpen_swing` (with `pitch_from` for a human pitcher) and `bullpen_pitch`
+- `bullpen_trace_play` (with `field_with` to field for a human team), `bullpen_fielders` and `bullpen_ball`
 - `bullpen_screenshot`, `bullpen_save_state` and `bullpen_load_state`
 - `bullpen_finish_game` and `bullpen_stat_file`
 - `bullpen_make_hud`, `bullpen_symbol` and `bullpen_logs`

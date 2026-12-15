@@ -177,6 +177,18 @@ class Swing:
         return asdict(self)
 
 
+def pitch(pen: Bullpen, port: int, *, tries: int = 20) -> None:
+    """A human pitcher's plain pitch: press A on the pitching team's controller until it's thrown.
+
+    For a game with two human players; then swing() on the batting team's controller. Raises if
+    the pitch never goes."""
+    for _ in range(tries):
+        pen.press(port, ["A"], frames=3)
+        if pen.run(until=[cond(A.PitchThrown, 1)], frames=30).get("matched"):
+            return
+    raise BullpenError(f"no pitch from controller {port}: is that the fielding team's?")
+
+
 def aim_offset(char_id: int, contact_absolute: float) -> float:
     """How far from the batter's spot (ball x minus box x, the batter's way round) the ball must
     cross for this contactQualityAbsolute: 100 dead centre, scaled by the batter's reach toward

@@ -213,8 +213,11 @@ def bullpen_play_step(do: str = "take", delay: int = 20, stick: list[int] | None
 
 @_tool()
 def bullpen_swing(contact_frame: int = 6, kind: str = "slap", direction: str = "none",
-                  aim: float | None = None, middle: bool = False) -> dict:
-    """Swing as the batter (controller 1) so contact lands on swing frame `contact_frame`.
+                  aim: float | None = None, middle: bool = False, port: int = 0,
+                  pitch_from: int | None = None) -> dict:
+    """Swing as the batter (controller `port`; 0 is controller 1) so contact lands on swing
+    frame `contact_frame`. In a game between two humans, pitch_from is the pitching team's
+    controller: it throws a plain pitch first.
 
     Call before the pitch is released. kind "slap" (frames 2-10) or "charge" (3-9, A held from the
     windup). direction "none", "pull" or "push": the stick through the swing. aim: a
@@ -224,8 +227,11 @@ def bullpen_swing(contact_frame: int = 6, kind: str = "slap", direction: str = "
     the hit's angles as the game recorded them; on contact the ball is live: follow with
     bullpen_trace_play."""
     with _lock:
-        return batting.swing(_need(), contact_frame, kind=kind, direction=direction, aim=aim,
-                             middle=middle).to_dict()
+        pen = _need()
+        if pitch_from is not None:
+            batting.pitch(pen, pitch_from)
+        return batting.swing(pen, contact_frame, kind=kind, direction=direction, aim=aim,
+                             middle=middle, port=port).to_dict()
 
 
 @_tool()
@@ -252,14 +258,28 @@ def bullpen_ball() -> dict:
 
 
 @_tool()
-def bullpen_trace_play(every: int = 1, fielders: bool = True, max_frames: int = 1800) -> dict:
+def bullpen_trace_play(every: int = 1, fielders: bool = True, max_frames: int = 1800,
+                       field_with: int | None = None, throw_to: str | None = "FIRST") -> dict:
     """Step the live ball one frame at a time from contact until the play is over, recording the
     ball and (with fielders) all nine fielders each frame, and each throw on the frame it's made:
     thrower, receiver, release point, speed, angle, the game's own frame estimate and the throw
     logic it used. every=n keeps one frame in n in the result. Call right after a swing made
-    contact."""
+    contact.
+
+    field_with: the controller (0 or 1) of a human fielding team, for Bullpen to field well with
+    it (fielding.GoodFielder: runs the selected fielder to the ball's path, sprints, dives and
+    jumps by the game's catch rules, then throws to throw_to). The result's "fielding" has pyrio's
+    plan for each position, the A presses and the catch."""
     with _lock:
-        return fielding.trace_play(_need(), max_frames=max_frames, fielders=fielders).to_dict(every)
+        pen = _need()
+        driver = fielding.GoodFielder(field_with, throw_to=throw_to) if field_with is not None else None
+        out = fielding.trace_play(pen, max_frames=max_frames, fielders=fielders,
+                                  driver=driver).to_dict(every)
+        if driver is not None:
+            log = asdict(driver.log)
+            log.pop("steps")
+            out["fielding"] = log
+        return out
 
 
 @_tool()
