@@ -833,7 +833,7 @@ public:
         u8 fielder_roster_loc;
         u8 fielder_pos;
         u8 fielder_char_id;
-        u8 fielder_swapped_for_batter;
+        u8 fielder_swapped_for_batter = 0;
         u8 fielder_action = 0; //2=slide, 3=walljump
         u8 fielder_jump = 0; //1=Jump
         u8 fielder_manual_select_arg; //0=No one selected, 1=Other player selected, 2=This player selected
