@@ -394,8 +394,9 @@ void LocalPlayersWidget::SetTagSet()
 
 void LocalPlayersWidget::ValidateAndApplyFastReset()
 {
-  // Netplay sets the flag from the lobby's HUD
-  if (NetPlay::IsNetPlayRunning())
+  // Netplay sets the flag from the lobby's HUD. Check for a lobby, not a running game:
+  // IsNetPlayRunning() is only true between StartGame and StopGame.
+  if (Settings::Instance().GetNetPlayClient())
     return;
 
   if (!m_fast_reset_checkbox->isChecked())
