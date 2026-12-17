@@ -2122,8 +2122,15 @@ void StatTracker::logRunnerEvents(const Core::CPUThreadGuard& guard, Runner* in_
     else {
         in_runner->result_base = PowerPC::MMU::HostRead_U8(guard, aRunner_CurrentBase + (in_runner->initial_base * cRunner_Offset));
         //A runner standing on home plate reads as base 0 until the game counts the run, which makes it 4.
-        //If the run never counts (a foul, a caught fly, the third out) the runner goes back to their base
+        //If the run never counts (a foul, a caught fly, strike three) the runner goes back to their base
         if (in_runner->result_base == 0 && in_runner->initial_base != 0){
+            in_runner->result_base = in_runner->initial_base;
+        }
+        //When the third out is a force, a runner who touched home first still reads 4, but the game
+        //credits no run on the play (running_recordOut sets the flag, processScoreChanges returns),
+        //so the runner goes back to their base. Rio Web counts a play's runs from base 4.
+        if (in_runner->result_base == 4 && in_runner->initial_base != 0 &&
+            PowerPC::MMU::HostRead_U8(guard, aAB_ForcedOutToEndInning) != 0){
             in_runner->result_base = in_runner->initial_base;
         }
     }

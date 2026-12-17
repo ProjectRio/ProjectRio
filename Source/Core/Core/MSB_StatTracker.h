@@ -629,6 +629,7 @@ static const u32 aAB_HalfInning      = 0x8089294D;
 static const u32 aAB_Balls           = 0x8089296F;
 static const u32 aAB_Strikes         = 0x8089296B;
 static const u32 aAB_Outs            = 0x80892973;
+static const u32 aAB_ForcedOutToEndInning = 0x8089297B; //g_BallsStrikesOuts.forcedOutToEndInningInd (int, low byte): the third out was a force, so no run on the play counts
 static const u32 aAB_P1_Stars        = 0x80892AD6;
 static const u32 aAB_P2_Stars        = 0x80892AD7;
 static const u32 aAB_IsStarChance    = 0x80892AD8;
