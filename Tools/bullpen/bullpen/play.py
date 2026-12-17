@@ -10,11 +10,16 @@ A plan is a list of steps, one per pitch, for the batter on controller 1 (port 0
   {"do": "steal", "when": "release", "delay": 10}   or `delay` frames after the release
   {"do": "pickoff"}                       the CPU pitcher throws over while the runners break
   {"do": "pickoff", "lead": false}        ... with the runners staying on base
+  {"do": "bunt"}                          show a bunt from the windup and keep it out (batting.bunt)
+  {"do": "bunt", "pull_back": true}       ... and pull it back before the ball arrives
+A swing step with "star": true holds R as it swings, for a star swing.
 Any step can add "middle": true, so the CPU pitcher throws straight down the middle (the game's
 batting-practice pitch: no curve, no charge, no pickoff), which makes swing timing repeatable.
 
 When the human's team is in the field the step pitches instead: A on controller 1, aimed with
-"pitch_stick" if given.
+"pitch_stick" if given, or "pitch": one of batting.PITCH_KINDS ("curve", "change-up", "slider",
+"perfect", "over-charged", "star", "charged star") for that pitch (batting.pitch), with "curve":
+"left" or "right" to bend it.
 
 Because the emulator is deterministic (single core, fixed clock), the same HUD and plan replay the
 same game. find_step() uses save states to try candidates for one pitch in a throwaway emulator;
@@ -31,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
-from . import msb, statfile
+from . import batting, msb, statfile
 from .client import Bullpen, BullpenError
 from .msb import A, cond
 
@@ -83,11 +88,14 @@ def play_step(pen: Bullpen, step: dict, port: int = 0) -> dict:
     if human_pitches:
         if do not in ("take", "swing"):
             raise BullpenError(f"{do} needs the human batting, but the human's team is in the field")
-        # A press during the new batter's walk-up is ignored, so press until the windup starts
-        for _ in range(40):
-            pen.press(port, ["A"], frames=3, stick=step.get("pitch_stick"))
-            if pen.run(until=[cond(A.PitchThrown, 1)], frames=30, watch=_WATCH).get("matched"):
-                break
+        if step.get("pitch"):
+            batting.pitch(pen, port, step["pitch"], curve=step.get("curve"))
+        else:
+            # A press during the new batter's walk-up is ignored, so press until the windup starts
+            for _ in range(40):
+                pen.press(port, ["A"], frames=3, stick=step.get("pitch_stick"))
+                if pen.run(until=[cond(A.PitchThrown, 1)], frames=30, watch=_WATCH).get("matched"):
+                    break
         do = "take"
     elif step.get("middle"):
         pen.write(A.AIPitchDownTheMiddle, 1)
@@ -111,7 +119,10 @@ def play_step(pen: Bullpen, step: dict, port: int = 0) -> dict:
         delay = int(step.get("delay", 20))
         if delay > 0:
             trace += pen.run(frames=delay, watch=_WATCH).get("trace", [])
-        pen.press(port, [step.get("button", "A")], frames=3, stick=step.get("stick"))
+        buttons = [step.get("button", "A")] + (["R"] if step.get("star") else [])
+        pen.press(port, buttons, frames=3, stick=step.get("stick"))
+    elif do == "bunt":
+        batting.bunt(pen, port=port, pull_back=bool(step.get("pull_back")))
     elif do == "pickoff":
         # The CPU pitcher throws over when a per-pitch roll sets AIPickoffInd; set it instead of
         # waiting for the roll. With "lead" (default) the runners break at once and get caught.

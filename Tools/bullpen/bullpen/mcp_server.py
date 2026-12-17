@@ -22,7 +22,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
 
 from . import hud as hudmod
-from . import batting, fielding, msb, play, statfile, symbols
+from . import batting, fielding, menus, msb, play, statfile, symbols
 from .client import Bullpen, BullpenError
 
 INSTRUCTIONS = """\
@@ -38,6 +38,8 @@ Typical use:
    inputs yourself with bullpen_press / bullpen_pad_script and bullpen_run. bullpen_swing swings so
    the bat meets the ball on the swing frame you pick (2-10 slap, 3-9 charge; early frames pull,
    late ones go the other way), optionally walking the box to aim for a contact quality.
+   bullpen_throw pitches for a human pitcher (curve, change-up, slider, perfect, star), and
+   bullpen_bunt bunts or fakes one. A swing with star=true is a star swing.
    bullpen_trace_play then steps the live ball frame by frame, recording the ball, all nine fielders
    and every throw; bullpen_fielders and bullpen_ball read them at any moment.
 3. bullpen_state for the game's situation, bullpen_read / bullpen_write for any address (bullpen_symbol finds
@@ -45,6 +47,11 @@ Typical use:
 4. bullpen_finish_game to take pitches until the game ends, then bullpen_stat_file to read the stat file
    the tracker wrote. Save states (bullpen_save_state / bullpen_load_state) are good for trying inputs,
    but loading one confuses the stat tracker: record stat files from a fresh bullpen_start.
+5. Menus: bullpen_start without a HUD boots to the main menu. bullpen_start_exhibition presses
+   through the menus into a game against the CPU; bullpen_enter_mode starts Toy Field, a minigame
+   or Practice. In any game bullpen_pause opens the pause menu (only between pitches, before the
+   windup), bullpen_pause_select picks an item, and bullpen_quit quits to the main menu as a player
+   does, returning the stat files the quit wrote (quit.* and the normal ones).
 Runs are deterministic: the same HUD and inputs replay the same game.
 """
 
@@ -197,16 +204,23 @@ def bullpen_pad_clear(port: int | None = None) -> dict:
 
 @_tool()
 def bullpen_play_step(do: str = "take", delay: int = 20, stick: list[int] | None = None,
-                  button: str = "A") -> dict:
+                  button: str = "A", star: bool = False, pull_back: bool = False,
+                  pitch: str | None = None, curve: str | None = None) -> dict:
     """Play one pitch as the batter on controller 1: do "take", "swing" (A `delay` frames after the
-    pitch leaves the hand; button "B" bunts), "steal" (every runner goes on the windup) or
-    "pickoff" (the CPU pitcher throws over while the runners break, so a runner is usually out).
-    Returns the state before and after and what happened during the play."""
+    pitch leaves the hand; star holds R for a star swing), "bunt" (B from the windup; pull_back
+    fakes it), "steal" (every runner goes on the windup) or "pickoff" (the CPU pitcher throws over
+    while the runners break, so a runner is usually out). When the human's team is in the field it
+    pitches instead: pitch "curve", "change-up", "slider", "perfect" or "star", curve "left" or
+    "right". Returns the state before and after and what happened during the play."""
     step: dict = {"do": do}
     if do == "swing":
-        step.update(delay=delay, button=button)
+        step.update(delay=delay, button=button, star=star)
         if stick:
             step["stick"] = stick
+    if do == "bunt":
+        step["pull_back"] = pull_back
+    if pitch:
+        step.update(pitch=pitch, curve=curve)
     with _lock:
         return play.play_step(_need(), step)
 
@@ -214,10 +228,12 @@ def bullpen_play_step(do: str = "take", delay: int = 20, stick: list[int] | None
 @_tool()
 def bullpen_swing(contact_frame: int = 6, kind: str = "slap", direction: str = "none",
                   aim: float | None = None, middle: bool = False, port: int = 0,
-                  pitch_from: int | None = None) -> dict:
+                  pitch_from: int | None = None, pitch_kind: str = "curve",
+                  star: bool = False) -> dict:
     """Swing as the batter (controller `port`; 0 is controller 1) so contact lands on swing
     frame `contact_frame`. In a game between two humans, pitch_from is the pitching team's
-    controller: it throws a plain pitch first.
+    controller: it throws a pitch_kind pitch first (see bullpen_throw). star: hold R for a star
+    swing (needs star skills and stars; the result says whether the game made it one).
 
     Call before the pitch is released. kind "slap" (frames 2-10) or "charge" (3-9, A held from the
     windup). direction "none", "pull" or "push": the stick through the swing. aim: a
@@ -229,9 +245,34 @@ def bullpen_swing(contact_frame: int = 6, kind: str = "slap", direction: str = "
     with _lock:
         pen = _need()
         if pitch_from is not None:
-            batting.pitch(pen, pitch_from)
+            batting.pitch(pen, pitch_from, pitch_kind)
         return batting.swing(pen, contact_frame, kind=kind, direction=direction, aim=aim,
-                             middle=middle, port=port).to_dict()
+                             middle=middle, port=port, star=star).to_dict()
+
+
+@_tool()
+def bullpen_throw(port: int = 1, kind: str = "curve", curve: str | None = None) -> dict:
+    """Pitch for a human pitcher on controller `port` (the fielding team's), from the pitcher set
+    on the mound: kind "curve" (A), "change-up" (A with D-pad down), "slider" (A held 16+ frames,
+    let go early in the windup), "perfect" (let go in the windup's last 15 frames),
+    "over-charged" (A held through the release: the game throws a slider at a random charge),
+    "star" (A with R; costs stars) or "charged star" (a star pitch with A held through the
+    release, which the stat file calls Charged Captain Star). curve "left"/"right" bends it in flight. Returns at the release with what
+    the game threw and the team's stars before and after; fails if the game threw something else."""
+    with _lock:
+        return batting.pitch(_need(), port, kind, curve=curve).to_dict()
+
+
+@_tool()
+def bullpen_bunt(port: int = 0, aim: float | None = None, middle: bool = False,
+                 pull_back: bool = False) -> dict:
+    """Bunt as the batter on controller `port`: B from the windup, kept out until the ball meets the
+    bat or goes by. aim walks the box for a contact quality (as bullpen_swing). pull_back lets go
+    while the ball is still far off, faking the bunt; the pitch is then judged as a take. Call
+    before the pitch is released. On contact the ball is live."""
+    with _lock:
+        return batting.bunt(_need(), port=port, aim=aim, middle=middle,
+                            pull_back=pull_back).to_dict()
 
 
 @_tool()
@@ -361,9 +402,10 @@ def bullpen_make_hud(out_dir: str, innings_selected: int = 3, inning: int = 3, h
 
 @_tool()
 def bullpen_symbol(query: str, limit: int = 20) -> list[dict]:
-    """Find mssb-dtk symbols by name and their address in the running game (main.dol, and the
-    game REL's .text and .bss)."""
-    return symbols.lookup(query, limit)
+    """Find mssb-dtk symbols by name and their address in the running game: main.dol, and every
+    section of whichever REL is loaded (the menus REL on a menu, the game REL in a game)."""
+    with _lock:
+        return symbols.lookup(query, limit, pen=_pen)
 
 
 @_tool()
@@ -384,3 +426,50 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+@_tool()
+def bullpen_start_exhibition(port: int = 0) -> dict:
+    """From the main menu (bullpen_start with no HUD), press A through every menu to an exhibition
+    game against the CPU with the defaults. Returns the state at the first pitch."""
+    with _lock:
+        pen = _need()
+        menus.wait_for_main_menu(pen)
+        return menus.start_exhibition(pen, port).to_dict()
+
+
+@_tool()
+def bullpen_enter_mode(mode: str, port: int = 0) -> dict:
+    """From the main menu, start "toy field", "minigames" or "practice" with the menus' defaults.
+    Returns the mode and the stat files written so far (none are expected outside games)."""
+    with _lock:
+        pen = _need()
+        menus.wait_for_main_menu(pen)
+        menus.enter_mode(pen, mode, port)
+        files = sorted(p.name for p in pen.stat_files_dir.glob("*.json")) if pen.stat_files_dir.exists() else []
+        return {"mode": mode, "stat_files": files}
+
+
+@_tool()
+def bullpen_pause(port: int = 0) -> dict:
+    """Pause from controller `port` (a human team's): only between pitches, before the windup.
+    Returns the pause menu: who paused, its items and the cursor."""
+    with _lock:
+        return menus.pause(_need(), port).to_dict()
+
+
+@_tool()
+def bullpen_pause_select(item: str, port: int = 0) -> dict:
+    """With the pause menu open, pick an item: "return to game", "swap positions" (fielding team
+    only), "control options", "how to play" or "return to main menu" (bullpen_quit confirms it)."""
+    with _lock:
+        return menus.pause_select(_need(), item, port).to_dict()
+
+
+@_tool()
+def bullpen_quit(port: int = 0, already_paused: bool = False) -> dict:
+    """Quit the game as a player does: pause (unless already paused), Return to Main Menu, Yes.
+    Returns the stat files the quit wrote once the main menu is back."""
+    with _lock:
+        files = menus.quit_to_main_menu(_need(), port, already_paused=already_paused)
+        return {"stat_files": [str(f) for f in files]}

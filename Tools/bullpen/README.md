@@ -7,6 +7,8 @@ Bullpen runs the Project Rio client headless and lets a script or an agent contr
 - press buttons on any controller
 - take screenshots and save states
 - read the stat files the client's tracker writes
+- pitch every kind of pitch, swing star swings and bunt
+- drive the menus: start a game from the main menu, enter other modes, pause and quit
 
 Runs are deterministic: the same HUD and inputs replay the same game, frame for frame.
 
@@ -23,13 +25,15 @@ There are two halves:
 | `client.py` | Launches the emulator with a throwaway user folder and talks to it |
 | `msb.py` | Memory map, `read_state()`, and at-bat helpers (wait for the pitch, swing, steal) |
 | `play.py` | Plays scripted at-bats, searches for inputs that produce a play, records a game's stat file |
-| `batting.py` | Swings so contact lands on the swing frame you pick, aiming the batter in the box for a contact quality |
+| `batting.py` | Swings so contact lands on the swing frame you pick, aiming the batter in the box for a contact quality; star swings, bunts, and every kind of pitch for a human pitcher |
+| `menus.py` | The main menu, a fresh exhibition game, Toy Field, minigames and Practice, and the pause menu (pause, swap positions, quit) |
 | `fielding.py` | Reads the fielders, the ball and throws, and traces a play frame by frame |
 | `hud.py` | Makes scenario HUDs with [pyrio](https://github.com/ProjectRio/pyrio)'s `pyrio.synthetic` |
 | `statfile.py` | Reads and summarizes stat files |
-| `symbols.py` | Looks up mssb-dtk symbols and gives their address in the running game |
+| `symbols.py` | Looks up mssb-dtk symbols and gives their address in the running game, for main.dol and whichever REL is loaded |
 | `mcp_server.py` | The MCP server: one emulator kept between calls, for agents |
 | `pr181.py` | Tests for ProjectRio PR #181's stat tracker fixes, on any number of builds |
+| `moves_check.py` | Checks each pitch, swing, bunt, quit and mode against what the stat tracker records |
 
 ## Build
 
@@ -115,6 +119,74 @@ trace = fielding.trace_play(pen)                                     # the live 
 Checked on Mario (right-handed) and DK (left-handed), slap and charge, on the batting-practice
 pitch and real ones: every frame asked for was the frame the game recorded.
 
+## Pitching, star swings and bunts
+
+`batting.pitch(pen, port, kind)` throws for a human pitcher, from the fielding team's controller, the
+way `pitcher.c` reads the pad:
+
+| kind | Input | The stat file says |
+|---|---|---|
+| `curve` | A | Curve |
+| `change-up` | A with the D-pad down | ChangeUp |
+| `slider` | A held 16 frames or more, let go early in the windup | Charge, Slider |
+| `perfect` | A held, let go in the windup's last 15 frames | Charge, Perfect |
+| `over-charged` | A held through the release (the game throws a slider at a random charge) | Charge, Slider |
+| `star` | A with R held | Star Pitch 1 |
+| `charged star` | A with R, A held through the release | Charge, Charged Captain Star, Star Pitch 1 |
+
+`curve="left"` or `"right"` bends the pitch in flight. It returns at the release, so the batter can
+still swing, with what the game threw and the team's stars, and raises if the game threw a
+different pitch. Star pitches need star skills on, stars and pitcher stamina.
+
+`batting.swing(..., star=True)` holds R as the swing starts, which makes it a star swing; the stars
+go at contact. `batting.bunt(pen)` shows the bunt from the windup (B for 8 frames) and keeps it out
+until the ball meets the bat or passes; `pull_back=True` lets go while the ball is still more than
+15 frames out, as a CPU batter does when it fakes a bunt. The pitch then counts as taken.
+
+```python
+p = hud.make_hud("out/two", innings_selected=3, inning=1, half="top", outs=0, lead=0,
+                 away_player="Bullpen", home_player="Bullpen2", star_skills=True, home_stars=5)
+with Bullpen(hud=str(p)) as pen:
+    msb.wait_for_game_start(pen); msb.wait_for_pitch_ready(pen)
+    batting.pitch(pen, 1, "perfect")        # controller 2 pitches
+    batting.bunt(pen, port=0)                # controller 1 bunts it
+```
+
+`play_step` takes them too: `{"do": "bunt"}`, `{"do": "swing", "star": true}`, and, when the
+human's team is in the field, `{"pitch": "slider", "curve": "left"}`.
+
+## Menus, pausing and quitting
+
+Without a HUD the client's Boot to Main code boots to the main menu. `menus.start_exhibition(pen)`
+presses A through captain select, teammates, CPU level and the rest, so controller 1 plays the CPU
+with the menus' defaults (about 1,800 frames). `menus.enter_mode(pen, "toy field")` does the same
+for Toy Field, `"minigames"` and `"practice"`. Challenge stops on its map and isn't driven yet.
+
+In any game, HUD-booted or not, `menus.pause(pen, port)` pauses from a human team's controller and
+`menus.quit_to_main_menu(pen, port)` takes Return to Main Menu and Yes, as a player quits. It returns
+the stat files the quit wrote: Rio writes `quit.*` and the normal files. That makes stat files
+quick to collect: play a few pitches, then quit.
+
+- The game only pauses between pitches, before the windup, and not while a model is still
+  loading, which is often true for a few frames after the pitcher is set. `pause` presses START
+  until it takes.
+- Menus ignore input while they open, so the helpers steer by the game's own cursors
+  (`pauseControl.cursor`, the menus REL's `menuCursors`) and check where they landed.
+- The fielding team's pause menu has Swap Positions; the batting team's doesn't.
+- The menus REL is loaded in the game REL's slot, so its symbols move. `symbols.rel_sections(pen)`
+  reads each loaded REL's sections from the game's module list, and `symbols.lookup(name, pen=pen)`
+  gives REL symbols their live address.
+
+## Check the moves
+
+```bash
+Tools/bullpen/.venv/bin/python -m bullpen.moves_check --out bullpen-moves
+```
+
+Run from the repository root. It checks every pitch kind, star swings, bunts, Quitter Team for each
+side quitting while batting and fielding (checklist s13), and that Toy Field, minigames and
+Practice write no stat files (s17), each against the stat file, in about a minute and a half.
+
 ## Fielding traces
 
 `fielding.trace_play(pen)` steps the live ball one frame at a time from contact until the play is
@@ -172,10 +244,11 @@ The tools:
 - `bullpen_start` and `bullpen_stop`
 - `bullpen_state`, `bullpen_run`, `bullpen_read` and `bullpen_write`
 - `bullpen_press`, `bullpen_pad_script` and `bullpen_play_step`
-- `bullpen_swing` (with `pitch_from` for a human pitcher) and `bullpen_pitch`
+- `bullpen_swing` (with `pitch_from`/`pitch_kind` for a human pitcher, `star` for a star swing), `bullpen_throw`, `bullpen_bunt` and `bullpen_pitch`
 - `bullpen_trace_play` (with `field_with` to field for a human team), `bullpen_fielders` and `bullpen_ball`
 - `bullpen_screenshot`, `bullpen_save_state` and `bullpen_load_state`
 - `bullpen_finish_game` and `bullpen_stat_file`
+- `bullpen_start_exhibition`, `bullpen_enter_mode`, `bullpen_pause`, `bullpen_pause_select` and `bullpen_quit`
 - `bullpen_make_hud`, `bullpen_symbol` and `bullpen_logs`
 
 The server's instructions describe the workflow.
@@ -201,4 +274,4 @@ Each scenario:
 - **Load states only for searching.** Loading a state confuses the stat tracker, which doesn't follow it. `play.find_step` searches in a throwaway emulator, and `play.record` replays the found inputs from a fresh boot.
 - **Game-ending plays replay.** With 2 outs, the game replays a game-ending strikeout. The replay loads the state saved at the pitch's windup, so the box score drops back for about 300 frames, and the stat tracker waits that out (`g_Stats.replayInd`, 0x8088A81A).
 - **Nothing is uploaded.** Games against the CPU are never submitted, and Bullpen's user folder has no tag set.
-- **The pause menu's Return to Main Menu can't be selected** in these games. Collect stat files by finishing the game.
+- **Collect stat files by finishing the game or by quitting** (`menus.quit_to_main_menu`). A quit game's files say who quit (Quitter Team).
