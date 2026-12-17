@@ -23,7 +23,7 @@ There are two halves:
 | `client.py` | Launches the emulator with a throwaway user folder and talks to it |
 | `msb.py` | Memory map, `read_state()`, and at-bat helpers (wait for the pitch, swing, steal) |
 | `play.py` | Plays scripted at-bats, searches for inputs that produce a play, records a game's stat file |
-| `hud.py` | Makes scenario HUDs with [pyrio](https://github.com/ProjectRio/pyrio)'s `pyrio.synthetic` |
+| `hud.py` | Makes scenario HUDs: `make_hud` plays a game up to the situation with [pyrio](https://github.com/ProjectRio/pyrio)'s `pyrio.synthetic`; `boot_hud` writes just the situation |
 | `statfile.py` | Reads and summarizes stat files |
 | `symbols.py` | Looks up mssb-dtk symbols and gives their address in the running game |
 | `mcp_server.py` | The MCP server: one emulator kept between calls, for agents |
@@ -66,6 +66,8 @@ path = hud.make_hud("out/hud", innings_selected=3, inning=3, half="top", outs=2,
 path = hud.make_hud("out/hud2", innings_selected=3, inning=3, half="top", outs=1,
                     runners="1=Toad(R),3=Mario", batter="Luigi", pitcher="Bowser",
                     tag_set_id=74)                # who is where, under a ranked mode's rules
+path = hud.boot_hud("out/hud3", innings_selected=3, inning=3, half="top", outs=2,
+                    runners="loaded", lead=4)     # just the situation, no game behind it
 
 with Bullpen(hud=str(path)) as pen:
     msb.wait_for_game_start(pen)
@@ -73,6 +75,10 @@ with Bullpen(hud=str(path)) as pen:
     print(play.play_step(pen, {"do": "swing", "delay": 38, "middle": True}))
     print(play.finish_game(pen))            # the stat file the tracker wrote
 ```
+
+`make_hud` plays a game up to the situation, so the box score, each player's stats and the score agree, the way a real game's HUD would. Use it when the test reads those, as a stat file check does when it adds the HUD's totals to the game's.
+
+`boot_hud` writes only the fields the client's HUD loader reads (`MSB_HUDStateLoader.cpp`): teams, positions, the score, the count, the batter and who is on base. There's no box score, no previous event and no hits, and the score sits in the first inning. It takes the same situation arguments, plus `batter` (the batting slot at the plate; the runners are the batters before it). Rosters default to two fixed teams, and `seed` picks 18 other characters at random, for a search that wants other pitchers, fielders and runners. Use it when the test only needs the game to start in that situation: `boot_check`, and the PR #181 scenarios marked `boot=True`.
 
 `Bullpen(video="Metal")` (or `"OGL"`) draws frames, so `pen.screenshot(path)` works. The default `"Null"` runs about 30× real time but draws nothing.
 

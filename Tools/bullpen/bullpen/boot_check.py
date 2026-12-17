@@ -148,7 +148,7 @@ def run_case(case: str, out: Path, binary: Path | None = None, inning: int = 2) 
     result = CaseResult(case)
     out.mkdir(parents=True, exist_ok=True)
     away, home = PLAYERS[human]
-    hud_path = hud.make_hud(out / "hud", innings_selected=5, inning=inning, half=half, outs=2,
+    hud_path = hud.boot_hud(out / "hud", innings_selected=5, inning=inning, half=half, outs=2,
                             strikes=2, away_player=away, home_player=home, lead=0)
     teams = teams_from_hud(json.loads(Path(hud_path).read_text()))
     kw = dict(hud=str(hud_path), log_dir=out)

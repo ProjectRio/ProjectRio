@@ -46,6 +46,25 @@ def check_no_runner_left_at_home(stat: dict) -> list[str]:
     return bad
 
 
+def check_home_means_a_run(stat: dict) -> list[str]:
+    """Fix 1: a play's runners at Result Base 4 are the runs it scored.
+
+    Rio Web counts a play's runs that way, so a runner who touched home on a play whose run
+    didn't count (a forced third out, strike three, a caught fly) must not be logged at 4.
+    """
+    bad = []
+    events = stat["Events"]
+    for i, e in enumerate(events):
+        side = "Home Score" if e["Half Inning"] else "Away Score"
+        after = events[i + 1][side] if i + 1 < len(events) else stat[side]
+        runs = after - e[side]
+        home = [key for key, r in _runners(e) if r["Runner Result Base"] == 4]
+        if len(home) != runs:
+            bad.append(f"event {e['Event Num']} ({e['Result of AB']}): {len(home)} runner(s) at "
+                       f"base 4 ({', '.join(home) or 'none'}) but {runs} run(s) scored")
+    return bad
+
+
 def _foul(e: dict) -> bool:
     c = (e.get("Pitch") or {}).get("Contact") or {}
     return c.get("Contact Result - Primary") == "Foul"
@@ -123,6 +142,7 @@ def check_box_score(stat: dict) -> list[str]:
 
 CHECKS: dict[str, Callable[[dict], list[str]]] = {
     "1 runner not left at home": check_no_runner_left_at_home,
+    "1 base 4 means a run": check_home_means_a_run,
     "2 fouls reset runners": check_fouls_reset_runners,
     "3 walks force runners": check_walks_force_runners,
     "4 outs during play": check_outs_during_play,
@@ -148,6 +168,21 @@ class Scenario:
     pen_args: dict = field(default_factory=dict)
     # Show only the last event is_play matches (the play that ended the game)
     last_only: bool = False
+    # Write the HUD straight away (hud.boot_hud) instead of playing a game up to it
+    # (hud.make_hud): for a play that only needs the situation, not a history behind it
+    boot: bool = False
+
+
+def _make_hud(sc: "Scenario", out_dir: Path, seed: int = 1) -> Path:
+    """The scenario's HUD. Searches pass a seed for another HUD: for make_hud, the first
+    simulation seed to try; for boot_hud, which random teams to field."""
+    if sc.boot:
+        return hud.boot_hud(out_dir, **_hud_args(sc), seed=None if seed == 1 else seed)
+    return hud.make_hud(out_dir, accept=sc.accept, seeds=range(seed, 400), **_hud_args(sc))
+
+
+def _next_seed(sc: "Scenario", path: Path, seed: int) -> int:
+    return seed + 1 if sc.boot else int((Path(path).parent / "seed.txt").read_text()) + 1
 
 
 def _hud_args(sc: "Scenario") -> dict:
@@ -195,9 +230,8 @@ def _plan_walk(sc, hud_path, log_dir, binary):
     from .client import Bullpen
     seed = 1
     for _ in range(25):
-        path = hud.make_hud(Path(log_dir) / "hud", accept=sc.accept, seeds=range(seed, 400),
-                            **_hud_args(sc))
-        seed = int((Path(path).parent / "seed.txt").read_text()) + 1
+        path = _make_hud(sc, Path(log_dir) / "hud", seed)
+        seed = _next_seed(sc, path, seed)
         pen = Bullpen(hud=str(path), log_dir=log_dir)
         pen.binary = Path(binary)
         with pen:
@@ -227,9 +261,8 @@ def _search_huds(sc, log_dir, binary, candidates, want, tries=10, max_takes=2):
     and fielders) until one gives the play. Returns (hud path, plan)."""
     seed = 1
     for _ in range(tries):
-        path = hud.make_hud(Path(log_dir) / "hud", accept=sc.accept, seeds=range(seed, 400),
-                            **_hud_args(sc))
-        seed = int((Path(path).parent / "seed.txt").read_text()) + 1
+        path = _make_hud(sc, Path(log_dir) / "hud", seed)
+        seed = _next_seed(sc, path, seed)
         for takes in range(max_takes + 1):
             try:
                 step, _ = play.find_step(str(path), [{"do": "take"}] * takes, candidates, want, log_dir, binary)
@@ -268,8 +301,8 @@ def _plan_walk_off(sc, hud_path, log_dir, binary):
     from .client import Bullpen
     seed = 1
     for _ in range(10):
-        path = hud.make_hud(Path(log_dir) / "hud", accept=sc.accept, seeds=range(seed, 400), **_hud_args(sc))
-        seed = int((Path(path).parent / "seed.txt").read_text()) + 1
+        path = _make_hud(sc, Path(log_dir) / "hud", seed)
+        seed = _next_seed(sc, path, seed)
         pen = Bullpen(hud=str(path), log_dir=log_dir, **sc.pen_args)
         pen.binary = Path(binary)
         with pen:
@@ -356,7 +389,7 @@ def run(binaries: dict[str, Path], out_dir: Path, only: list[str] | None = None)
         print(f"\n=== {sc.name}: {sc.about}", flush=True)
         sc_dir = out_dir / sc.name
         try:
-            hud_path = str(hud.make_hud(sc_dir / "hud", accept=sc.accept, **_hud_args(sc)))
+            hud_path = str(_make_hud(sc, sc_dir / "hud"))
             plan = sc.find_plan(sc, hud_path, sc_dir, search_binary)
         except BullpenError as e:
             first = str(e).splitlines()[0]
