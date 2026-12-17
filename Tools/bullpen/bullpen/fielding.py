@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import struct
+from typing import Callable
 from dataclasses import asdict, dataclass, field
 
 from . import msb
@@ -224,6 +225,8 @@ class Frame:
 class PlayTrace:
     frames: list[Frame] = field(default_factory=list)
     throws: list[Throw] = field(default_factory=list)
+    watched: list[dict] = field(default_factory=list)
+    """The changes to trace_play's `watch` addresses, as pen.run reports them."""
 
     def to_dict(self, every: int = 1) -> dict:
         """As plain data; every=n keeps one frame in n (throws are always kept)."""
@@ -238,13 +241,14 @@ def wait_for_contact(pen: Bullpen, max_frames: int = 600) -> bool:
 
 
 def trace_play(pen: Bullpen, max_frames: int = 1800, fielders: bool = True,
-               driver: "GoodFielder | None" = None) -> PlayTrace:
+               driver: "GoodFielder | None" = None, watch: list[dict] | None = None) -> PlayTrace:
     """Step the live ball one frame at a time from contact until the play is over.
 
     Call it on the frame contact is made (after wait_for_contact). Each frame records the ball and,
     with fielders, all nine fielders; each throw is also recorded on the frame it's made, with
     who threw it to whom and the throw logic the game used. With a driver (a GoodFielder for a
     human fielding team), the driver sets that team's controller after each frame is read.
+    watch: addresses to watch, as for pen.run; their changes go in PlayTrace.watched.
     Leaves the emulator paused, with the driver's controller cleared.
     """
     if not pen.read(A.ContactMade):
@@ -254,7 +258,8 @@ def trace_play(pen: Bullpen, max_frames: int = 1800, fielders: bool = True,
     if driver is not None:
         driver.start(pen, Frame(frame=0, ball=read_ball(pen), fielders=read_fielders(pen)))
     for _ in range(max_frames):
-        pen.run(frames=1)
+        r = pen.run(frames=1, watch=watch) if watch else pen.run(frames=1)
+        trace.watched += r.get("trace", [])
         ball = read_ball(pen)
         crew = read_fielders(pen) if fielders or ball.throws != throws_seen else []
         frame = Frame(frame=ball.frames_since_hit, ball=ball, fielders=crew if fielders else [])
@@ -296,6 +301,13 @@ DIVE_WINDOW = {False: 45, True: 60}
 FLY_BALL_APEX = 5.0
 # jumpArray (startFielderJump): rise per frame, gravity, horizontal speed, frames held at the top
 JUMP = {False: (0.3, 0.02, 0.75, 6), True: (0.4, 0.02, 0.75, 12)}
+
+
+def runner_touched(runner: int, base: int = 4) -> "Callable[[Bullpen, Frame], bool]":
+    """A hold_until: the runner who started on `runner` (0 the batter, 1-3 a base) has reached
+    `base` (4 home)."""
+    addr = A.RunnerCurrentBase + msb.RUNNER_SIZE * runner
+    return lambda pen, frame: pen.read(addr) >= base
 
 
 def read_future(pen: Bullpen, frames: int = 360) -> list[tuple[float, float, float]]:
@@ -352,6 +364,8 @@ class FieldingLog:
     """(frame, position) each time the game changed the selected fielder."""
     a_presses: list[tuple[int, str, str]] = field(default_factory=list)
     """(frame, position, why)."""
+    held: list[int] | None = None
+    """[first, last] frame the fielder held the ball for hold_until before throwing."""
     took_over: int | None = None
     """The frame the driver first sprinted, which ends the game's auto-run."""
     caught: tuple[int, str] | None = None
@@ -378,7 +392,10 @@ class GoodFielder:
       dive range (the game dives if its own search finds a dive, and jumps otherwise), or when the
       ball k frames on is as high as a jump lifts in k frames.
     - With the ball, if it wasn't caught in the air: a throw to throw_to (stick toward the base and
-      A: right first, up second, left third, down home).
+      A: right first, up second, left third, down home). With hold_until, the fielder keeps the
+      ball until hold_until(pen, frame) is true first, such as runner_touched(3, 4): wait for the
+      runner from third to touch home, then throw. hold_stick (dx, dz) walks the fielder that
+      way while holding, out of a runner's path: a runner who reaches the fielder is tagged out.
 
     One frame after contact it also records pyrio's plan for every position
     (pyrio.geometry.find_catch on the same flight), to compare with what happened.
@@ -389,12 +406,16 @@ class GoodFielder:
     STOP_SPRINT = 6.0
     SPARE_FRAMES = 10
 
-    def __init__(self, port: int, *, throw_to: str | None = "FIRST", sprint: bool = True):
+    def __init__(self, port: int, *, throw_to: str | None = "FIRST", sprint: bool = True,
+                 hold_until: "Callable[[Bullpen, Frame], bool] | None" = None,
+                 hold_stick: tuple[float, float] | None = None):
         if throw_to not in (None, "FIRST", "SECOND", "THIRD", "HOME"):
             raise BullpenError(f"throw_to is FIRST, SECOND, THIRD, HOME or None, not {throw_to}")
         self.port = port
         self.throw_to = throw_to
         self.sprint = sprint
+        self.hold_until = hold_until
+        self.hold_stick = hold_stick
         self.log = FieldingLog()
         self._path: list[tuple[float, float, float]] = []
         self._plans: dict[int, CatchPlan] = {}
@@ -461,8 +482,13 @@ class GoodFielder:
         if ball.state == "HELD":
             if ball.contact_result == "CAUGHT" and self.log.caught is None:
                 self.log.caught = (t, POSITIONS[ball.fielder_with_ball])
-            if (not self._thrown and self.throw_to and ball.contact_result != "CAUGHT"
-                    and 0 <= ball.fielder_with_ball < 9):
+            ready = (not self._thrown and self.throw_to and ball.contact_result != "CAUGHT"
+                     and 0 <= ball.fielder_with_ball < 9)
+            if ready and self.hold_until is not None and not self.hold_until(pen, frame):
+                self.log.held = [self.log.held[0] if self.log.held else t, t]
+                stick = stick_toward(*self.hold_stick) if self.hold_stick else None
+                pen.pad(self.port, buttons=[], stick=stick)
+            elif ready:
                 self._thrown = True
                 way = {"FIRST": (1, 0), "SECOND": (0, 1), "THIRD": (-1, 0), "HOME": (0, -1)}
                 pen.pad(self.port, buttons=["A"], stick=stick_toward(*way[self.throw_to]))

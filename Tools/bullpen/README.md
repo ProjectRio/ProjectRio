@@ -234,6 +234,21 @@ It records pyrio's plan for every position one frame after contact (`geometry.fi
 same flight), what it pressed, and the catch, to compare. It works only while the selected fielder
 is the one that can make the play: the game switches the selection itself.
 
+**Holding the ball.** `GoodFielder(port, throw_to="FIRST", hold_until=fielding.runner_touched(3, 4))`
+keeps the ball after fielding it until the runner from third touches home, then throws. While it
+holds, `hold_stick=(dx, dz)` walks the fielder that way. Use it to step out of a runner's path:
+a runner who reaches the fielder holding the ball is tagged out.
+
+**A whole at-bat, both sides.** A plan step `{"do": "at_bat", ...}` plays one pitch with Bullpen
+on both controllers. The fielding team's controller pitches (`"pitch"`), the batting team's swings
+(`"swing"`, batting.swing's arguments) or bunts (`"bunt"`), and a GoodFielder fields (`"field"`,
+its arguments, with `"hold": "runner 3 home"`). On the first pitch after a Fast Reset boot, give
+`"wait": 200`: Boot To Match puts the HUD's outs on the board 180 frames after the start, and
+skips them if a pitch comes first.
+
+Prefer this to playing the CPU. Against the CPU only the swing is ours and a play has to be
+searched for; with both sides driven, the play is set up.
+
 Memory reads retry at the physical address when the CPU stopped with address translation off (an
 interrupt handler, say), where `0x80...` isn't mapped.
 
@@ -267,8 +282,8 @@ Tools/bullpen/.venv/bin/python -m bullpen.pr181 --binary base=build-base/Binarie
 ```
 
 Each scenario:
-1. boots a HUD in the top of the last inning with the CPU home team ahead, so the play ends the game or leads to its end
-2. finds inputs for the play in a throwaway emulator
+1. boots a HUD in the top of the last inning with the home team ahead, so the play ends the game or leads to its end
+2. finds inputs for the play in a throwaway emulator, or, with Bullpen on both teams, sets it up (`forced_third_out_bases_loaded`)
 3. replays those inputs from a fresh boot on each build
 4. checks the stat files
 
