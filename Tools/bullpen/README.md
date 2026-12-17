@@ -28,12 +28,13 @@ There are two halves:
 | `batting.py` | Swings so contact lands on the swing frame you pick, aiming the batter in the box for a contact quality; star swings, bunts, and every kind of pitch for a human pitcher |
 | `menus.py` | The main menu, a fresh exhibition game, Toy Field, minigames and Practice, and the pause menu (pause, swap positions, quit) |
 | `fielding.py` | Reads the fielders, the ball and throws, and traces a play frame by frame |
-| `hud.py` | Makes scenario HUDs with [pyrio](https://github.com/ProjectRio/pyrio)'s `pyrio.synthetic` |
+| `hud.py` | Makes scenario HUDs: `make_hud` plays a game up to the situation with [pyrio](https://github.com/ProjectRio/pyrio)'s `pyrio.synthetic`; `boot_hud` writes just the situation |
 | `statfile.py` | Reads and summarizes stat files |
 | `symbols.py` | Looks up mssb-dtk symbols and gives their address in the running game, for main.dol and whichever REL is loaded |
 | `mcp_server.py` | The MCP server: one emulator kept between calls, for agents |
 | `pr181.py` | Tests for ProjectRio PR #181's stat tracker fixes, on any number of builds |
 | `moves_check.py` | Checks each pitch, swing, bunt, quit and mode against what the stat tracker records |
+| `boot_check.py` | Checks Fast Reset boots against their HUD: who controls each side, the batter, the pitcher and every fielder |
 
 ## Build
 
@@ -71,6 +72,8 @@ path = hud.make_hud("out/hud", innings_selected=3, inning=3, half="top", outs=2,
 path = hud.make_hud("out/hud2", innings_selected=3, inning=3, half="top", outs=1,
                     runners="1=Toad(R),3=Mario", batter="Luigi", pitcher="Bowser",
                     tag_set_id=74)                # who is where, under a ranked mode's rules
+path = hud.boot_hud("out/hud3", innings_selected=3, inning=3, half="top", outs=2,
+                    runners="loaded", lead=4)     # just the situation, no game behind it
 
 with Bullpen(hud=str(path)) as pen:
     msb.wait_for_game_start(pen)
@@ -78,6 +81,10 @@ with Bullpen(hud=str(path)) as pen:
     print(play.play_step(pen, {"do": "swing", "delay": 38, "middle": True}))
     print(play.finish_game(pen))            # the stat file the tracker wrote
 ```
+
+`make_hud` plays a game up to the situation, so the box score, each player's stats and the score agree, the way a real game's HUD would. Use it when the test reads those, as a stat file check does when it adds the HUD's totals to the game's.
+
+`boot_hud` writes only the fields the client's HUD loader reads (`MSB_HUDStateLoader.cpp`): teams, positions, the score, the count, the batter and who is on base. There's no box score, no previous event and no hits, and the score sits in the first inning. It takes the same situation arguments, plus `batter` (the batting slot at the plate; the runners are the batters before it). Rosters default to two fixed teams, and `seed` picks 18 other characters at random, for a search that wants other pitchers, fielders and runners. Use it when the test only needs the game to start in that situation: `boot_check`, and the PR #181 scenarios marked `boot=True`.
 
 `Bullpen(video="Metal")` (or `"OGL"`) draws frames, so `pen.screenshot(path)` works. The default `"Null"` runs about 30× real time but draws nothing.
 
@@ -265,9 +272,24 @@ Each scenario:
 3. replays those inputs from a fresh boot on each build
 4. checks the stat files
 
+## Check a boot
+
+Run this on any change to Boot To Match, the HUD loader or the boot payload:
+
+```bash
+Tools/bullpen/.venv/bin/python -m bullpen.boot_check --binary build-bullpen/Binaries/dolphin-emu-nogui --out bullpen-boot
+```
+
+It boots six HUDs: the top and the bottom half, with the human away, home, or against a second human. Each plays through the boot half into the next. At every pitch it checks these against the HUD:
+- who pitches (the CPU with no input, or controller 1 or 2 on A) and whether the CPU bats
+- the batter and the pitcher
+- the character at each fielding position, in the game logic (`g_Fielders`) and in the models on the field
+
+The match load picks the fielders' models separately from the game logic, so the logic can be right while the wrong team stands on the field. A check of who pitches, or of the logic alone, misses that.
+
 ## What to know
 
-- **Bottom-half CPU boots need the fixed Boot To Match.** Clients from before ProjectRio-Modding's bottom-half fix boot a bottom-half CPU game with the pitchers' control backwards, in that half and every one after. On those builds, boot the top half with 2 outs and take strike three.
+- **Bottom-half boots need the fixed Boot To Match.** Clients from before ProjectRio-Modding#21 boot a bottom-half CPU game with the pitchers' control backwards, in that half and every one after. Clients with #21 but not its follow-up put the home team's models in the field for the boot half. On those builds, boot the top half with 2 outs and take strike three.
 - **Set up the play, don't search for it.** `make_hud` takes the exact score (`score`, `lead`), who is at the plate, on the mound and on base (`batter`, `pitcher`, `runners="1=Toad(R)"`), rosters, stadium and game mode (`tag_set_id`, which the lobby must match). Star meters and star chances are off unless asked for, since a star chance changes what the CPU does. Each HUD folder also gets the seed and the simulated game's play-by-play (`seed.txt`, `plays.txt`). A step with `"middle": true` makes the CPU throw the game's batting-practice pitch, straight down the middle with no pickoff. Then contact comes 35-44 frames after the release for any pitcher, and a take is a strike. `"pickoff"` makes the CPU throw over. When the human's team is in the field, every step pitches (A on controller 1, aimed with `"pitch_stick"`), so games run through every half and extra innings.
 - **Searches and recordings run in parallel.** `play.find_step` splits the candidates over several throwaway emulators (`BULLPEN_WORKERS`, half the cores by default), and `pr181` records each build at the same time.
 - **A HUD-loaded game's first event logs 0 outs.** The out count reaches memory only when the first pitch starts.

@@ -77,7 +77,10 @@ def _ensure_sys_dir(binary: Path) -> None:
         return
     sys_link.parent.mkdir(parents=True, exist_ok=True)
     target = REPO / "Data" / "Sys"
-    sys_link.symlink_to(target)
+    try:
+        sys_link.symlink_to(target)
+    except FileExistsError:   # another worker, starting the same binary, made it first
+        pass
 
 
 def _free_port() -> int:

@@ -22,8 +22,9 @@ When the human's team is in the field the step pitches instead: A on controller 
 "left" or "right" to bend it.
 
 Because the emulator is deterministic (single core, fixed clock), the same HUD and plan replay the
-same game. find_step() uses save states to try candidates for one pitch in a throwaway emulator;
-the plan it returns can then be replayed from a fresh boot for a clean stat file.
+same game. find_step() uses save states to try candidates for one pitch in a throwaway emulator, then
+checks the one it found from a fresh boot, since a pitch from a save state can play out
+differently; the plan it returns replays from a fresh boot for a clean stat file.
 """
 
 from __future__ import annotations
@@ -212,10 +213,36 @@ def find_step(hud: str, prefix: list[dict], candidates: list[dict],
     """Try candidates for the pitch after `prefix`, from a save state, until `want(outcome)`.
 
     Runs in throwaway emulators, since loading states confuses the stat tracker: `workers` of
-    them (default: half the CPU cores), each trying every workers-th candidate. The emulator is
-    deterministic, so the answer doesn't depend on which worker finds it; the earliest candidate
-    in the list that works wins among those tried. Returns (step, outcome).
+    them (default: half the CPU cores), each trying every workers-th candidate; the earliest
+    candidate in the list that works wins among those tried. A fresh boot always plays out the
+    same, but a pitch tried from a save state can play out differently (loading a state and
+    running a frame leaves the game's random numbers elsewhere), so a step is only returned once
+    a fresh boot, playing prefix and step the way a recording does, gives the play too.
+    Returns (step, outcome).
     """
+    left = list(candidates)
+    while left:
+        step, outcome = _find_from_state(hud, prefix, left, want, log_dir, binary, workers)
+        fresh = _replay_fresh(hud, prefix + [step], log_dir, binary)
+        if fresh and want(fresh):
+            return step, fresh
+        left.remove(step)
+    raise BullpenError("no candidate gave the play from a fresh boot")
+
+
+def _replay_fresh(hud: str, plan: list[dict], log_dir: Path | None, binary: Path | None) -> dict | None:
+    """The last step's outcome, playing plan from a fresh boot."""
+    pen = Bullpen(hud=hud, log_dir=Path(log_dir) / "search-verify" if log_dir else None)
+    if binary:
+        pen.binary = Path(binary)
+    with pen:
+        outcomes = play_plan(pen, plan)
+    return outcomes[-1] if len(outcomes) == len(plan) else None
+
+
+def _find_from_state(hud: str, prefix: list[dict], candidates: list[dict],
+                     want: Callable[[dict], bool], log_dir: Path | None,
+                     binary: Path | None, workers: int | None) -> tuple[dict, dict]:
     workers = max(1, min(workers or default_workers(), len(candidates)))
     found: dict[int, tuple[dict, dict]] = {}
     tried: list = []
