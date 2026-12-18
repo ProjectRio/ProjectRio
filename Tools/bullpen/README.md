@@ -242,7 +242,9 @@ a runner who reaches the fielder holding the ball is tagged out.
 **A whole at-bat, both sides.** A plan step `{"do": "at_bat", ...}` plays one pitch with Bullpen
 on both controllers. The fielding team's controller pitches (`"pitch"`), the batting team's swings
 (`"swing"`, batting.swing's arguments) or bunts (`"bunt"`), and a GoodFielder fields (`"field"`,
-its arguments, with `"hold": "runner 3 home"`). It works in either half. Builds with Boot To
+its arguments, with `"hold": "runner 3 home"`). It works in either half, with a slap or a charge:
+a charge holds A from the windup, so `batting.pitch(..., on_windup=)` starts it before the pitch
+returns at the release. Builds with Boot To
 Match from ProjectRio-Modding e2d0cf6 on have the HUD's outs on the board from the load, so the
 first pitch after a Fast Reset boot can come at once. Older builds put the outs on 180 frames
 after the start and skip them if a pitch comes first: on those, give the first pitch
@@ -251,8 +253,11 @@ after the start and skip them if a pitch comes first: on those, give the first p
 Prefer this to playing the CPU. Against the CPU only the swing is ours and a play has to be
 searched for; with both sides driven, the play is set up.
 
-Memory reads retry at the physical address when the CPU stopped with address translation off (an
-interrupt handler, say), where `0x80...` isn't mapped.
+A frame can end with the CPU's data translation off (in an interrupt handler, say), where
+`0x80...` isn't mapped. The client's server then reads and writes the game's RAM at its physical
+address, for memory commands and for a run's watches and conditions alike, so a traced play
+doesn't fail partway (a charge-swing play in testing hit one). The Python client also retries
+memory commands at the physical address, for builds from before that.
 
 ## Use it from an agent (MCP)
 

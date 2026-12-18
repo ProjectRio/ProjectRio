@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import struct
 from dataclasses import asdict, dataclass
+from typing import Callable
 
 from . import msb
 from .client import Bullpen, BullpenError
@@ -246,7 +247,7 @@ class Throw:
 
 
 def pitch(pen: Bullpen, port: int, kind: str = "curve", *, curve: str | None = None,
-          tries: int = 20) -> Throw:
+          tries: int = 20, on_windup: Callable[[], None] | None = None) -> Throw:
     """A human pitcher's pitch, from controller `port` (the fielding team's), as pitcher.c reads it:
 
     - curve: press A.
@@ -261,6 +262,9 @@ def pitch(pen: Bullpen, port: int, kind: str = "curve", *, curve: str | None = N
 
     curve: "left" or "right" holds the D-pad that way from the release until the ball reaches the
     plate, which bends a curve ball.
+
+    on_windup: called once, on the frame the windup starts, for the other controller to act
+    before the release: a charge swing holds A from here (play_step's at_bat does).
 
     Call it from PRE_PITCH. Returns once the ball is released, so the batter can still swing.
     Raises if the pitch never goes or the game threw a different pitch than asked."""
@@ -287,6 +291,8 @@ def pitch(pen: Bullpen, port: int, kind: str = "curve", *, curve: str | None = N
         pen.run(frames=2)
     else:
         raise BullpenError(f"no pitch from controller {port}: is that the fielding team's?")
+    if on_windup is not None:
+        on_windup()
 
     if kind in ("over-charged", "charged star"):
         pass  # A stays held until the release below
@@ -356,7 +362,9 @@ def swing(pen: Bullpen, contact_frame: int = CPU_CONTACT_FRAME, *, kind: str = "
           port: int = 0, star: bool = False) -> Swing:
     """Swing so the bat meets the ball on swing frame `contact_frame`.
 
-    Call it while the human bats, before the pitch is released (from PRE_PITCH, say).
+    Call it while the human bats, before the pitch is released (from PRE_PITCH, say). A slap can
+    also be called after a human pitcher's pitch() returns at the release, and so can a charge
+    whose A has been held since the windup (pitch(..., on_windup=...)).
 
     kind: "slap" (press A) or "charge" (hold A from the windup, let go to swing).
     direction: "none", "pull" or "push": the stick held through the swing, read at contact.
@@ -385,7 +393,13 @@ def swing(pen: Bullpen, contact_frame: int = CPU_CONTACT_FRAME, *, kind: str = "
     side = {"none": [], "pull": [pull], "push": [push]}[direction]
 
     if kind == "charge":
-        pen.run(until=[cond(A.PitcherActionState, msb.WINDUP)], frames=4000)
+        if pen.read(A.PitcherActionState) == msb.IN_AIR:
+            # Past the windup: only a charge already started there can still swing
+            if not read_batter(pen).charging:
+                raise BullpenError("a charge swing holds A from the windup, and the pitch is "
+                                   "already released: start it with pitch(..., on_windup=...)")
+        else:
+            pen.run(until=[cond(A.PitcherActionState, msb.WINDUP)], frames=4000)
         _hold(pen, port, ["A"])
     r = pen.run(until=[cond(A.PitcherActionState, msb.IN_AIR)], frames=4000)
     if not r.get("matched"):

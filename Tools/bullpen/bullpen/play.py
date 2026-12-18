@@ -190,7 +190,8 @@ def _at_bat(pen: Bullpen, step: dict) -> tuple[list[dict], dict]:
 
     step: {"do": "at_bat", "pitch": "curve" (a batting.pitch kind),
            "swing": {"contact_frame": 6, "kind": "slap", "direction": "pull", "aim": 100}
-                    (batting.swing's arguments), or "bunt": {"aim": ...} (batting.bunt's);
+                    (batting.swing's arguments; "kind": "charge" holds A from the windup),
+                    or "bunt": {"aim": ...} (batting.bunt's);
                     leave both out to take,
            "field": {"throw_to": "FIRST", "hold": "runner 3 home"} (GoodFielder's; "hold" waits
                     for that runner to touch home before throwing),
@@ -205,7 +206,10 @@ def _at_bat(pen: Bullpen, step: dict) -> tuple[list[dict], dict]:
     bat = pen.read(A.BattingTeam, 4)   # u32; 0 player 1's team: controller 1 (port 0)
     if step.get("wait"):
         pen.run(frames=int(step["wait"]))
-    batting.pitch(pen, 1 - bat, step.get("pitch", "curve"))
+    # A charge holds A from the windup, before pitch() returns at the release
+    charge = step.get("swing", {}).get("kind") == "charge"
+    on_windup = (lambda: pen.pad(bat, buttons=["A"])) if charge else None
+    batting.pitch(pen, 1 - bat, step.get("pitch", "curve"), on_windup=on_windup)
     if "bunt" in step:
         batting.bunt(pen, port=bat, **step["bunt"])
     elif "swing" in step:
