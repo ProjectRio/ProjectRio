@@ -10,11 +10,16 @@ A plan is a list of steps, one per pitch, for the batter on controller 1 (port 0
   {"do": "steal", "when": "release", "delay": 10}   or `delay` frames after the release
   {"do": "pickoff"}                       the CPU pitcher throws over while the runners break
   {"do": "pickoff", "lead": false}        ... with the runners staying on base
+  {"do": "bunt"}                          show a bunt from the windup and keep it out (batting.bunt)
+  {"do": "bunt", "pull_back": true}       ... and pull it back before the ball arrives
+A swing step with "star": true holds R as it swings, for a star swing.
 Any step can add "middle": true, so the CPU pitcher throws straight down the middle (the game's
 batting-practice pitch: no curve, no charge, no pickoff), which makes swing timing repeatable.
 
 When the human's team is in the field the step pitches instead: A on controller 1, aimed with
-"pitch_stick" if given.
+"pitch_stick" if given, or "pitch": one of batting.PITCH_KINDS ("curve", "change-up", "slider",
+"perfect", "over-charged", "star", "charged star") for that pitch (batting.pitch), with "curve":
+"left" or "right" to bend it.
 
 Because the emulator is deterministic (single core, fixed clock), the same HUD and plan replay the
 same game. find_step() uses save states to try candidates for one pitch in a throwaway emulator, then
@@ -32,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
-from . import msb, statfile
+from . import batting, msb, statfile
 from .client import Bullpen, BullpenError
 from .msb import A, cond
 
@@ -80,15 +85,19 @@ def play_step(pen: Bullpen, step: dict, port: int = 0) -> dict:
     before = msb.read_state(pen)
     do = step.get("do", "take")
     trace: list = []
+    fielded: dict = {}
     human_pitches = pen.read(A.PitcherAIInd_Current) == 0
-    if human_pitches:
+    if human_pitches and do != "at_bat":
         if do not in ("take", "swing"):
             raise BullpenError(f"{do} needs the human batting, but the human's team is in the field")
-        # A press during the new batter's walk-up is ignored, so press until the windup starts
-        for _ in range(40):
-            pen.press(port, ["A"], frames=3, stick=step.get("pitch_stick"))
-            if pen.run(until=[cond(A.PitchThrown, 1)], frames=30, watch=_WATCH).get("matched"):
-                break
+        if step.get("pitch"):
+            batting.pitch(pen, port, step["pitch"], curve=step.get("curve"))
+        else:
+            # A press during the new batter's walk-up is ignored, so press until the windup starts
+            for _ in range(40):
+                pen.press(port, ["A"], frames=3, stick=step.get("pitch_stick"))
+                if pen.run(until=[cond(A.PitchThrown, 1)], frames=30, watch=_WATCH).get("matched"):
+                    break
         do = "take"
     elif step.get("middle"):
         pen.write(A.AIPitchDownTheMiddle, 1)
@@ -112,13 +121,19 @@ def play_step(pen: Bullpen, step: dict, port: int = 0) -> dict:
         delay = int(step.get("delay", 20))
         if delay > 0:
             trace += pen.run(frames=delay, watch=_WATCH).get("trace", [])
-        pen.press(port, [step.get("button", "A")], frames=3, stick=step.get("stick"))
+        buttons = [step.get("button", "A")] + (["R"] if step.get("star") else [])
+        pen.press(port, buttons, frames=3, stick=step.get("stick"))
+    elif do == "bunt":
+        batting.bunt(pen, port=port, pull_back=bool(step.get("pull_back")))
     elif do == "pickoff":
         # The CPU pitcher throws over when a per-pitch roll sets AIPickoffInd; set it instead of
         # waiting for the roll. With "lead" (default) the runners break at once and get caught.
         pen.write(A.AIPickoffInd, 1)
         if step.get("lead", True):
             pen.press(port, ["Y"], frames=3)
+    elif do == "at_bat":
+        watched, fielded = _at_bat(pen, step)
+        trace += watched
     elif do != "take":
         raise BullpenError(f"unknown step {step}")
 
@@ -129,6 +144,9 @@ def play_step(pen: Bullpen, step: dict, port: int = 0) -> dict:
         if not r.get("matched"):
             raise BullpenError("the pitcher never threw over")
         r = pen.run(until=[cond(A.LiveBallReason, 0)], frames=6000, watch=_WATCH)
+        trace += r.get("trace", [])
+    elif do == "at_bat":
+        r = pen.run(until=[cond(A.PitchThrown, 0)], frames=6000, watch=_WATCH)
         trace += r.get("trace", [])
     else:
         # Until the pitch (or steal) is over, then until the next pitch is ready or the game ends
@@ -162,7 +180,56 @@ def play_step(pen: Bullpen, step: dict, port: int = 0) -> dict:
         "bases_seen": {k: v for k, v in seen.items() if k.endswith("CurrentBase")},
         "end_of_game_flag": 1 in seen.get("EndOfGameFlag", []),
         "game_over": game_over(pen),
+        **({"fielding": fielded} if fielded else {}),
     }
+
+
+def _at_bat(pen: Bullpen, step: dict) -> tuple[list[dict], dict]:
+    """Both teams human: the fielding team's controller pitches, the batting team's swings, and
+    a GoodFielder fields. Returns the watched changes during the play, and what the fielder did.
+
+    step: {"do": "at_bat", "pitch": "curve" (a batting.pitch kind),
+           "swing": {"contact_frame": 6, "kind": "slap", "direction": "pull", "aim": 100}
+                    (batting.swing's arguments; "kind": "charge" holds A from the windup),
+                    or "bunt": {"aim": ...} (batting.bunt's);
+                    leave both out to take,
+           "field": {"throw_to": "FIRST", "hold": "runner 3 home"} (GoodFielder's; "hold" waits
+                    for that runner to touch home before throwing),
+           "wait": 200 (frames to wait before pitching)}
+
+    Boot To Match from ProjectRio-Modding e2d0cf6 on writes the HUD's outs during the load, so the
+    first pitch after a Fast Reset boot can come at once. Older builds put the outs on the board
+    180 frames after the start and skip them if a pitch comes first: on those, wait at least 190
+    frames before the first pitch.
+    """
+    from . import fielding
+    bat = pen.read(A.BattingTeam, 4)   # u32; 0 player 1's team: controller 1 (port 0)
+    if step.get("wait"):
+        pen.run(frames=int(step["wait"]))
+    # A charge holds A from the windup, before pitch() returns at the release
+    charge = step.get("swing", {}).get("kind") == "charge"
+    on_windup = (lambda: pen.pad(bat, buttons=["A"])) if charge else None
+    batting.pitch(pen, 1 - bat, step.get("pitch", "curve"), on_windup=on_windup)
+    if "bunt" in step:
+        batting.bunt(pen, port=bat, **step["bunt"])
+    elif "swing" in step:
+        batting.swing(pen, port=bat, **step["swing"])
+    else:
+        return [], {}
+    if not fielding.wait_for_contact(pen):
+        return [], {}
+    field = dict(step.get("field", {}))
+    hold = field.pop("hold", None)
+    if hold is not None:
+        runner = int(hold.split()[1])   # "runner 3 home"
+        field["hold_until"] = fielding.runner_touched(runner, 4)
+    driver = fielding.GoodFielder(1 - bat, **field)
+    played = fielding.trace_play(pen, driver=driver, fielders=True, watch=_WATCH)
+    fielded = {"selected": driver.log.selected, "held": driver.log.held,
+               "throws": [(t.frame, t.thrower.position, t.receiver.position if t.receiver else None)
+                          for t in played.throws],
+               "max_height": max((f.ball.pos[1] for f in played.frames), default=0.0)}
+    return played.watched, fielded
 
 
 def play_plan(pen: Bullpen, plan: list[dict], port: int = 0) -> list[dict]:

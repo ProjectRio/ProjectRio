@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -128,16 +129,54 @@ GCPadStatus NeutralPad()
   return pad;
 }
 
+// Where a request's address is: through the MMU, or, for the game's RAM at
+// 0x80000000-0x817FFFFF, straight in physical memory when the CPU stopped with data translation
+// off (in an interrupt handler, say), where those addresses aren't mapped. A frame can end there,
+// so a run's watches and conditions would otherwise fail on some frames and not others.
+struct Location
+{
+  u32 addr;
+  PowerPC::RequestedAddressSpace space;
+};
+
+std::optional<Location> Locate(const Core::CPUThreadGuard& guard, u32 addr, u32 len = 1)
+{
+  using PowerPC::RequestedAddressSpace;
+  const u32 last = addr + len - 1;
+  if (PowerPC::MMU::HostIsRAMAddress(guard, addr) && PowerPC::MMU::HostIsRAMAddress(guard, last))
+    return Location{addr, RequestedAddressSpace::Effective};
+  if (addr >= 0x80000000 && last < 0x81800000 &&
+      PowerPC::MMU::HostIsRAMAddress(guard, addr - 0x80000000, RequestedAddressSpace::Physical) &&
+      PowerPC::MMU::HostIsRAMAddress(guard, last - 0x80000000, RequestedAddressSpace::Physical))
+  {
+    return Location{addr - 0x80000000, RequestedAddressSpace::Physical};
+  }
+  return std::nullopt;
+}
+
+// 0 if the address can't be read this frame (CheckAddress has already vetted it)
 u32 ReadSized(const Core::CPUThreadGuard& guard, u32 addr, int size)
 {
+  const auto at = Locate(guard, addr, size);
+  if (!at)
+    return 0;
   switch (size)
   {
   case 1:
-    return PowerPC::MMU::HostRead_U8(guard, addr);
+  {
+    const auto r = PowerPC::MMU::HostTryReadU8(guard, at->addr, at->space);
+    return r ? r->value : 0;
+  }
   case 2:
-    return PowerPC::MMU::HostRead_U16(guard, addr);
+  {
+    const auto r = PowerPC::MMU::HostTryReadU16(guard, at->addr, at->space);
+    return r ? r->value : 0;
+  }
   default:
-    return PowerPC::MMU::HostRead_U32(guard, addr);
+  {
+    const auto r = PowerPC::MMU::HostTryReadU32(guard, at->addr, at->space);
+    return r ? r->value : 0;
+  }
   }
 }
 
@@ -259,8 +298,7 @@ picojson::value TypedValue(u32 raw, const std::string& type, int size)
 
 void CheckAddress(const Core::CPUThreadGuard& guard, u32 addr, u32 len)
 {
-  if (!PowerPC::MMU::HostIsRAMAddress(guard, addr) ||
-      (len > 1 && !PowerPC::MMU::HostIsRAMAddress(guard, addr + len - 1)))
+  if (!Locate(guard, addr, len))
   {
     throw RequestError(fmt::format("0x{:08X} is not a RAM address", addr));
   }
@@ -527,7 +565,7 @@ picojson::object CmdReadBytes(const picojson::object& o)
   std::string hex;
   hex.reserve(len * 2);
   for (u32 i = 0; i < len; ++i)
-    hex += fmt::format("{:02x}", PowerPC::MMU::HostRead_U8(guard, addr + i));
+    hex += fmt::format("{:02x}", ReadSized(guard, addr + i, 1));
   picojson::object r;
   r["hex"] = picojson::value(hex);
   return r;
@@ -551,16 +589,17 @@ picojson::object CmdWrite(const picojson::object& o)
 
   Core::CPUThreadGuard guard(Core::System::GetInstance());
   CheckAddress(guard, addr, size);
+  const Location at = *Locate(guard, addr, size);
   switch (size)
   {
   case 1:
-    PowerPC::MMU::HostWrite_U8(guard, raw, addr);
+    PowerPC::MMU::HostTryWriteU8(guard, raw, at.addr, at.space);
     break;
   case 2:
-    PowerPC::MMU::HostWrite_U16(guard, raw, addr);
+    PowerPC::MMU::HostTryWriteU16(guard, raw, at.addr, at.space);
     break;
   default:
-    PowerPC::MMU::HostWrite_U32(guard, raw, addr);
+    PowerPC::MMU::HostTryWriteU32(guard, raw, at.addr, at.space);
     break;
   }
   picojson::object r;

@@ -326,6 +326,21 @@ def _plan_caught_fly(sc, hud_path, log_dir, binary):
     return _search_huds(sc, log_dir, binary, candidates, want, tries=15)
 
 
+# Both teams human, both driven by Bullpen: the play is set up, not searched for
+TWO_HUMANS = dict(away_player="Bullpen", home_player="Bullpen2")
+# The three fastest runners on base, one of the slowest at the plate (batting slot 3)
+FAST_ON_BASE_SLOW_AT_BAT = ["Toadette", "Baby Luigi", "Toad(B)", "Petey", "Mario", "Peach", "Daisy",
+                            "Luigi", "Koopa(G)"]
+
+
+def _plan_forced_third_out(sc, hud_path, log_dir, binary):
+    """Petey bunts with the bases loaded and 2 outs. The fielder holds the ball, walking toward
+    short so Petey doesn't run into him (that's a tag), until Toadette touches home, then throws
+    to first: a force out for the third out, after the runner from third touched home."""
+    return [{"do": "at_bat", "pitch": "curve", "bunt": {}, "wait": 200,
+             "field": {"throw_to": "FIRST", "hold": "runner 3 home", "hold_stick": [-1, 1]}}]
+
+
 def _last_play(e: dict) -> bool:
     """An at bat that ended in a bottom half; with last_only, the walk-off."""
     return e.get("Result of AB") not in ("None", None) and e.get("Half Inning") == 1
@@ -371,6 +386,12 @@ SCENARIOS = [
     Scenario("fly_caught_runner_on_third", "a fly caught for the third out with a runner on third (fix 1)",
              dict(innings_selected=3, inning=3, half="top", outs=2, balls=0, strikes=0, runners="3"),
              _plan_caught_fly, is_play=lambda e: e["Result of AB"] in ("Caught", "Caught line-drive")),
+    Scenario("forced_third_out_bases_loaded",
+             "the runner from third touches home, then a force out at first ends the inning: no run (fix 1)",
+             dict(innings_selected=3, inning=3, half="top", outs=2, runners="loaded",
+                  roster_away=FAST_ON_BASE_SLOW_AT_BAT, captains=(4, 0), **TWO_HUMANS),
+             _plan_forced_third_out, boot=True,
+             is_play=lambda e: "Runner 3B" in e and any(_is_out(r) for _, r in _runners(e))),
     Scenario("game_ends_on_strikeout", "the game ending on a strikeout (fix 5)",
              dict(innings_selected=3, inning=3, half="top", outs=2, balls=0, strikes=2, runners="none"),
              _plan_takes, is_play=lambda e: e["Result of AB"] == "Strikeout"),

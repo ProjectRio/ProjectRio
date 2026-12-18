@@ -202,12 +202,26 @@ class Bullpen:
             watch: list[dict] | None = None, timeout: float | None = None) -> dict:
         return self.call("run", frames=frames, until=until, mode=mode, watch=watch, timeout=timeout)
 
+    def _memory(self, cmd: str, addr: int, **params) -> dict:
+        """A memory command, retried at the physical address if the CPU stopped with address
+        translation off (in an interrupt handler, say), when 0x80000000-0x817FFFFF isn't mapped."""
+        try:
+            return self.call(cmd, addr=addr, **params)
+        except BullpenError as err:
+            if "is not a RAM address" not in str(err) or not 0x80000000 <= addr < 0x81800000:
+                raise
+            return self.call(cmd, addr=addr - 0x80000000, **params)
+
     def read(self, addr: int, size: int = 1, type: str | None = None, count: int | None = None):
-        r = self.call("read", addr=addr, size=size, type=type, count=count)
+        r = self._memory("read", addr, size=size, type=type, count=count)
         return r["values"] if "values" in r else r["value"]
 
+    def read_bytes(self, addr: int, length: int) -> bytes:
+        """Raw memory, big-endian as the GameCube holds it; up to 1 MiB."""
+        return bytes.fromhex(self._memory("read_bytes", addr, len=length)["hex"])
+
     def write(self, addr: int, value, size: int = 1, type: str | None = None):
-        return self.call("write", addr=addr, value=value, size=size, type=type)["value"]
+        return self._memory("write", addr, value=value, size=size, type=type)["value"]
 
     def pad(self, port: int = 0, buttons: list[str] | None = None, stick=None, cstick=None):
         return self.call("pad", port=port, buttons=buttons or [], stick=stick, cstick=cstick)
