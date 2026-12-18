@@ -242,9 +242,11 @@ a runner who reaches the fielder holding the ball is tagged out.
 **A whole at-bat, both sides.** A plan step `{"do": "at_bat", ...}` plays one pitch with Bullpen
 on both controllers. The fielding team's controller pitches (`"pitch"`), the batting team's swings
 (`"swing"`, batting.swing's arguments) or bunts (`"bunt"`), and a GoodFielder fields (`"field"`,
-its arguments, with `"hold": "runner 3 home"`). On the first pitch after a Fast Reset boot, give
-`"wait": 200`: Boot To Match puts the HUD's outs on the board 180 frames after the start, and
-skips them if a pitch comes first.
+its arguments, with `"hold": "runner 3 home"`). It works in either half. Builds with Boot To
+Match from ProjectRio-Modding e2d0cf6 on have the HUD's outs on the board from the load, so the
+first pitch after a Fast Reset boot can come at once. Older builds put the outs on 180 frames
+after the start and skip them if a pitch comes first: on those, give the first pitch
+`"wait": 200`.
 
 Prefer this to playing the CPU. Against the CPU only the swing is ours and a play has to be
 searched for; with both sides driven, the play is set up.
@@ -307,7 +309,7 @@ The match load picks the fielders' models separately from the game logic, so the
 - **Bottom-half boots need the fixed Boot To Match.** Clients from before ProjectRio-Modding#21 boot a bottom-half CPU game with the pitchers' control backwards, in that half and every one after. Clients with #21 but not its follow-up put the home team's models in the field for the boot half. On those builds, boot the top half with 2 outs and take strike three.
 - **Set up the play, don't search for it.** `make_hud` takes the exact score (`score`, `lead`), who is at the plate, on the mound and on base (`batter`, `pitcher`, `runners="1=Toad(R)"`), rosters, stadium and game mode (`tag_set_id`, which the lobby must match). Star meters and star chances are off unless asked for, since a star chance changes what the CPU does. Each HUD folder also gets the seed and the simulated game's play-by-play (`seed.txt`, `plays.txt`). A step with `"middle": true` makes the CPU throw the game's batting-practice pitch, straight down the middle with no pickoff. Then contact comes 35-44 frames after the release for any pitcher, and a take is a strike. `"pickoff"` makes the CPU throw over. When the human's team is in the field, every step pitches (A on controller 1, aimed with `"pitch_stick"`), so games run through every half and extra innings.
 - **Searches and recordings run in parallel.** `play.find_step` splits the candidates over several throwaway emulators (`BULLPEN_WORKERS`, half the cores by default), and `pr181` records each build at the same time.
-- **A HUD-loaded game's first event logs 0 outs.** The out count reaches memory only when the first pitch starts.
+- **Older builds log 0 outs in a HUD-loaded game's first event.** Before ProjectRio-Modding e2d0cf6, Boot To Match put the outs on 180 frames after the start, after the stat tracker had logged the first event. Builds with it log the HUD's outs.
 - **Load states only for searching.** Loading a state confuses the stat tracker, which doesn't follow it. `play.find_step` searches in a throwaway emulator, and `play.record` replays the found inputs from a fresh boot.
 - **Game-ending plays replay.** With 2 outs, the game replays a game-ending strikeout. The replay loads the state saved at the pitch's windup, so the box score drops back for about 300 frames, and the stat tracker waits that out (`g_Stats.replayInd`, 0x8088A81A).
 - **Nothing is uploaded.** Games against the CPU are never submitted, and Bullpen's user folder has no tag set.

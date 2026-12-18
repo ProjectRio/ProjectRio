@@ -196,11 +196,13 @@ def _at_bat(pen: Bullpen, step: dict) -> tuple[list[dict], dict]:
                     for that runner to touch home before throwing),
            "wait": 200 (frames to wait before pitching)}
 
-    On the first pitch after a Fast Reset boot, wait at least 190 frames: Boot To Match puts the
-    HUD's outs on the board 180 frames after the start, and gives up if a pitch comes first.
+    Boot To Match from ProjectRio-Modding e2d0cf6 on writes the HUD's outs during the load, so the
+    first pitch after a Fast Reset boot can come at once. Older builds put the outs on the board
+    180 frames after the start and skip them if a pitch comes first: on those, wait at least 190
+    frames before the first pitch.
     """
     from . import fielding
-    bat = pen.read(A.BattingTeam)   # 0 player 1's team: controller 1 (port 0)
+    bat = pen.read(A.BattingTeam, 4)   # u32; 0 player 1's team: controller 1 (port 0)
     if step.get("wait"):
         pen.run(frames=int(step["wait"]))
     batting.pitch(pen, 1 - bat, step.get("pitch", "curve"))
