@@ -1417,6 +1417,10 @@ std::string StatTracker::getHUDJSON(std::string in_event_num, Event& in_curr_eve
 
     json_stream << "{\n";
 
+    // The client that wrote this HUD, spelled as in the stat files. Readers decode some labels
+    // differently by version (2.3.0 writes GameID in hex where earlier clients wrote decimal),
+    // and without this they have to guess it from the stat files beside the HUD.
+    json_stream << "  \"Version\": \"" << Common::GetRioRevStr() << "\",\n";
     json_stream << "  \"GameID\": \"" << gameIDToHex(m_game_info.game_id) << "\",\n";
     std::string tag_set_id_str = "-1";
     if (m_game_info.tag_set_id.has_value()){
