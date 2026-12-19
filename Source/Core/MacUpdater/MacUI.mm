@@ -44,10 +44,10 @@ void UI::Error(const std::string& text)
   run_on_main([&] {
     NSAlert* alert = [[[NSAlert alloc] init] autorelease];
 
-    [alert setMessageText:@"Fatal error"];
+    [alert setMessageText:@"Project Rio couldn't be updated"];
     [alert setInformativeText:[NSString stringWithCString:text.c_str()
                                                  encoding:NSUTF8StringEncoding]];
-    [alert setAlertStyle:NSAlertStyleCritical];
+    [alert setAlertStyle:NSAlertStyleWarning];
 
     [alert beginSheetModalForWindow:GetWindow()
                   completionHandler:^(NSModalResponse) {
