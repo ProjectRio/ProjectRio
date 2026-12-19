@@ -131,7 +131,13 @@ void UI::LaunchApplication(std::string path)
 
 void UI::Stop()
 {
-  run_on_main([] { [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0.0]; });
+  run_on_main([] {
+    // While an error alert is up, it quits the updater itself once the player dismisses it.
+    // Quitting now would close it before it can be read.
+    if (GetWindow().attachedSheet)
+      return;
+    [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0.0];
+  });
 }
 
 // Stub. Only needed on Windows

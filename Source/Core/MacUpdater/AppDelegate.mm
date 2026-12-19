@@ -33,7 +33,10 @@
     // A delayed perform needs a run loop, and this background thread has none, so ask the main
     // thread to quit. Otherwise the updater, which has no Dock icon, never exits when RunUpdater
     // returns early (for example when it refuses its arguments).
+    // If an error alert is up, it quits the updater once it's dismissed.
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (NSApp.windows.firstObject.attachedSheet)
+        return;
       [NSApp terminate:nil];
     });
   });
